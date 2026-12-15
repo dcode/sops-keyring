@@ -416,6 +416,7 @@ def run_each_operation(program: Path, store: Path) -> None:
     sops.decrypt(store)
     sops.set_value(store, ("example.com", "alice"), "new")
     sops.unset_value(store, ("example.com", "alice"))
+    sops.create(store, {"example.com": {"alice": "new"}})
 
 
 @pytest.mark.parametrize(
@@ -437,6 +438,8 @@ def test_first_use_rejects_a_sops_older_than_3_11(tmp_path: Path, answer: str) -
         SubprocessSops(program=str(program)).set_value(store, ("example.com", "alice"), "new")
     with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
         SubprocessSops(program=str(program)).unset_value(store, ("example.com", "alice"))
+    with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
+        SubprocessSops(program=str(program)).create(store, {})
 
 
 @pytest.mark.parametrize(
@@ -470,7 +473,7 @@ def test_the_version_is_checked_once_per_process(tmp_path: Path, answer: str) ->
 
     calls = Path(f"{program}.calls").read_text().splitlines()
     assert calls.count("--version --disable-version-check") == 1
-    assert len(calls) == 7
+    assert len(calls) == 9
 
 
 @each_write
@@ -578,3 +581,186 @@ def test_unset_value_runs_sops_unset_idempotent_on_a_copy(tmp_path: Path) -> Non
     assert Path(f"{record}.copy").read_text() == "before\n"
     assert store.read_text() == "changed\n"
     assert [path.name for path in directory.iterdir()] == [store.name]
+
+
+@requires_sops
+@pytest.mark.parametrize("name", ["secrets.sops.yaml", "secrets.yml", "secrets.json"])
+def test_create_makes_a_store_the_creation_rules_key_decrypts(store_dir: Path, name: str) -> None:
+    store = store_dir / name
+    sops = SubprocessSops()
+
+    sops.create(store, DOCUMENT)
+
+    assert sops.decrypt(store) == DOCUMENT
+    assert stat.S_IMODE(store.stat().st_mode) == 0o600
+    assert PASSWORD not in store.read_text()
+    assert sorted(path.name for path in store_dir.iterdir()) == [".sops.yaml", name]
+
+
+@requires_sops
+def test_create_writes_the_format_the_stores_extension_names(store_dir: Path) -> None:
+    sops = SubprocessSops()
+
+    sops.create(store_dir / "secrets.yaml", DOCUMENT)
+    sops.create(store_dir / "secrets.json", DOCUMENT)
+
+    assert (store_dir / "secrets.yaml").read_text().startswith("example.com:\n")
+    assert list(json.loads((store_dir / "secrets.json").read_text())) == [
+        "example.com",
+        "example.org",
+        "sops",
+    ]
+
+
+@requires_sops
+def test_create_uses_a_recipient_variable_without_a_sops_config(
+    tmp_path: Path, age_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOPS_AGE_RECIPIENTS", age_key)
+    store = tmp_path / "store" / "secrets.yaml"
+    store.parent.mkdir()
+    sops = SubprocessSops()
+
+    sops.create(store, DOCUMENT)
+
+    assert sops.decrypt(store) == DOCUMENT
+
+
+@requires_sops
+def test_create_uses_the_config_sops_config_names(
+    tmp_path: Path, age_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "elsewhere" / "sops.yaml"
+    config.parent.mkdir()
+    config.write_text(f"creation_rules:\n  - age: {age_key}\n")
+    monkeypatch.setenv("SOPS_CONFIG", str(config))
+    store = tmp_path / "store" / "secrets.yaml"
+    store.parent.mkdir()
+    sops = SubprocessSops()
+
+    sops.create(store, DOCUMENT)
+
+    assert sops.decrypt(store) == DOCUMENT
+
+
+@requires_sops
+def test_create_never_uses_a_sops_config_in_the_callers_directory(
+    tmp_path: Path, store_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy = make_age_key(tmp_path / "keys" / "decoy.txt")
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    (caller / ".sops.yaml").write_text(f"creation_rules:\n  - age: {decoy}\n")
+    monkeypatch.chdir(caller)
+    store = store_dir / "secrets.yaml"
+    sops = SubprocessSops()
+
+    sops.create(store, DOCUMENT)
+
+    assert decoy not in store.read_text()
+    assert sops.decrypt(store) == DOCUMENT
+
+
+@requires_sops
+def test_create_matches_a_rule_in_a_parent_through_a_symlinked_directory(
+    tmp_path: Path, age_key: str
+) -> None:
+    """sops matches `path_regex` against the store's path from the config's directory."""
+    real = tmp_path / "dotfiles"
+    (real / "sops-keyring").mkdir(parents=True)
+    rule = r"^sops-keyring/secrets\.sops\.yaml$"
+    (real / ".sops.yaml").write_text(
+        f"creation_rules:\n  - path_regex: {rule}\n    age: {age_key}\n"
+    )
+    (tmp_path / "config").symlink_to(real)
+    store = tmp_path / "config" / "sops-keyring" / "secrets.sops.yaml"
+    sops = SubprocessSops()
+
+    sops.create(store, DOCUMENT)
+
+    assert sops.decrypt(store) == DOCUMENT
+
+
+@requires_sops
+@pytest.mark.parametrize(
+    "config", [None, "creation_rules:\n  - path_regex: ^other\\.yaml$\n    age: {key}\n"]
+)
+def test_create_without_a_creation_rule_is_a_configuration_error_that_says_what_to_do(
+    tmp_path: Path, age_key: str, config: str | None
+) -> None:
+    directory = tmp_path / "store"
+    directory.mkdir()
+    if config is not None:
+        (directory / ".sops.yaml").write_text(config.format(key=age_key))
+    before = sorted(directory.iterdir())
+    store = directory / "secrets.yaml"
+
+    with pytest.raises(ConfigError) as raised:
+        SubprocessSops().create(store, {"example.com": {"alice": "hunter2"}})
+
+    assert isinstance(raised.value, KeyringError)
+    message = str(raised.value)
+    assert f"no creation rule for the store {store}" in message
+    assert f"upward from {directory}" in message
+    assert f".sops.yaml beside the store, in {directory}" in message
+    assert "SOPS_AGE_RECIPIENTS" in message
+    assert "hunter2" not in message
+    assert sorted(directory.iterdir()) == before
+
+
+def test_create_sends_the_document_on_stdin_only(tmp_path: Path) -> None:
+    record = tmp_path / "record"
+    program = write_program(
+        tmp_path / "fake-sops",
+        f'printf "%s\\n" "$@" > "{record}.arguments"; cat > "{record}.stdin"; echo encrypted',
+    )
+    directory = tmp_path / "store"
+    directory.mkdir()
+    store = directory / "secrets.yaml"
+
+    SubprocessSops(program=str(program)).create(store, DOCUMENT)
+
+    arguments = Path(f"{record}.arguments").read_text().splitlines()
+    # The name alone: the working directory is the store's, and sops matches path_regex on it.
+    assert arguments == ["encrypt", "--input-type", "json", "--filename-override", store.name]
+    assert json.loads(Path(f"{record}.stdin").read_text()) == DOCUMENT
+    assert store.read_text() == "encrypted\n"
+    assert [path.name for path in directory.iterdir()] == [store.name]
+
+
+@pytest.mark.parametrize("code", [1, 3])
+def test_create_failure_withholds_sops_message_and_leaves_no_file(
+    tmp_path: Path, code: int
+) -> None:
+    program = write_program(tmp_path / "fake-sops", f"echo 'quotes hunter2' >&2; exit {code}")
+    directory = tmp_path / "store"
+    directory.mkdir()
+    store = directory / "secrets.yaml"
+
+    with pytest.raises(SopsError, match="could not create the store") as raised:
+        SubprocessSops(program=str(program)).create(store, {"example.com": {"alice": "hunter2"}})
+
+    assert "hunter2" not in str(raised.value)
+    assert list(directory.iterdir()) == []
+
+
+def test_create_reports_a_store_it_cannot_write(tmp_path: Path) -> None:
+    program = write_program(tmp_path / "fake-sops", "echo encrypted")
+    directory = tmp_path / "store"
+    store = directory / "secrets.yaml"
+    (store / "in the way").mkdir(parents=True)
+
+    with pytest.raises(SopsError, match="cannot write the store") as raised:
+        SubprocessSops(program=str(program)).create(store, DOCUMENT)
+
+    assert str(store) in str(raised.value)
+    assert [path.name for path in directory.iterdir()] == [store.name]
+
+
+def test_create_reports_a_missing_directory(tmp_path: Path) -> None:
+    store = tmp_path / "missing-dir" / "secrets.yaml"
+
+    with pytest.raises(StoreMissingError, match="does not exist") as raised:
+        SubprocessSops(program="/nonexistent/sops").create(store, DOCUMENT)
+
+    assert str(store.parent) in str(raised.value)

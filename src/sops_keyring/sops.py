@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
@@ -109,6 +109,26 @@ class Sops(Protocol):
             LockedError: None of the store's keys is available.
             IntegrityError: The store failed sops's integrity check.
             SopsError: sops failed for another reason; the store is unchanged.
+        """
+        ...
+
+    def create(self, store: Path, document: Mapping[str, object]) -> None:
+        """Create the store, encrypting `document` with the keys sops's configuration names.
+
+        The document reaches sops on stdin; no plaintext is written to disk. sops chooses the
+        keys from the `.sops.yaml` creation rules found from the store's directory, or from
+        `SOPS_CONFIG` or a recipient variable such as `SOPS_AGE_RECIPIENTS`.
+
+        Args:
+            store: The absolute path of the store, whose directory must exist. The backend
+                calls this only when the store does not exist yet.
+            document: The plaintext document, such as `{service: {username: password}}`.
+
+        Raises:
+            ConfigError: sops found no creation rule for the store, or the sops program
+                cannot be run, or is older than 3.11.0.
+            StoreMissingError: The store's directory does not exist.
+            SopsError: sops failed for another reason; no store was created.
         """
         ...
 
@@ -230,6 +250,41 @@ class SubprocessSops:
             index = "".join(f'["{key}"]' for key in keys)
             self._run(store, *command, str(copy), index, stdin=stdin, action="change")
 
+    def create(self, store: Path, document: Mapping[str, object]) -> None:
+        """Create the store from `document`. See `Sops.create`.
+
+        `sops encrypt` reads the document as JSON on stdin and takes the store's name from
+        `--filename-override`, which picks the output format and the creation rule (decision
+        7). It gets the name alone, not the absolute path: sops runs in the store's directory
+        and matches a rule's `path_regex` against the path from the `.sops.yaml` it found,
+        which fails when the store's path runs through a symbolic link. The encrypted output
+        replaces the store through a file beside it, readable by its owner only.
+
+        Raises:
+            ConfigError: sops found no creation rule, or cannot be run, or is too old.
+            StoreMissingError: The store's directory does not exist.
+            SopsError: sops failed for another reason, or the store cannot be written.
+        """
+        if not store.parent.is_dir():
+            raise StoreMissingError(f"the directory {store.parent} of the store does not exist")
+        self._check_version(store)
+        encrypted = self._run(
+            store,
+            "encrypt",
+            "--input-type",
+            "json",
+            "--filename-override",
+            store.name,
+            stdin=json.dumps(document).encode(),
+            action="create",
+            withhold=True,
+        )
+        try:
+            with _replacement(store) as written:
+                written.write_bytes(encrypted)
+        except OSError as error:
+            raise SopsError(f"cannot write the store {store}: {error.strerror}") from None
+
     def _check_version(self, store: Path) -> None:
         """Check, once per process for each program, that sops is new enough (decision 14).
 
@@ -261,7 +316,12 @@ class SubprocessSops:
         _checked_programs.add(self._program)
 
     def _run(
-        self, store: Path, *arguments: str, stdin: bytes | None = None, action: str = "read"
+        self,
+        store: Path,
+        *arguments: str,
+        stdin: bytes | None = None,
+        action: str = "read",
+        withhold: bool = False,
     ) -> bytes:
         """Run sops on `store` and return what it printed.
 
@@ -270,6 +330,8 @@ class SubprocessSops:
             *arguments: The arguments after the program name.
             stdin: What to write to sops's standard input; by default sops inherits it.
             action: What sops was doing to the store, for the message of a generic failure.
+            withhold: Whether to withhold sops's message whatever the exit code, as when its
+                input is plaintext it could quote.
 
         Raises:
             ConfigError: The program cannot be run.
@@ -279,7 +341,7 @@ class SubprocessSops:
         """
         result = self._execute(store, *arguments, stdin=stdin)
         if result.returncode != 0:
-            raise _error_for(result.returncode, result.stderr, store, action)
+            raise _error_for(result.returncode, result.stderr, store, action, withhold=withhold)
         return result.stdout
 
     def _execute(
@@ -318,13 +380,31 @@ class SubprocessSops:
         return result
 
 
-def _error_for(code: int, stderr: bytes, store: Path, action: str) -> SopsKeyringError:
+NO_CREATION_RULE_MESSAGES: tuple[bytes, ...] = (
+    b"no matching creation rules",
+    b"config file not found, or has no creation rules",
+)
+"""What sops 3.13.3 says, with exit 1, when no creation rule gives `encrypt` its keys."""
+
+
+def _error_for(
+    code: int, stderr: bytes, store: Path, action: str, *, withhold: bool = False
+) -> SopsKeyringError:
     """Map a failed sops run onto this package's errors.
 
     sops's own message names files and keys, so it is passed on, except for the exits in
-    `QUOTING_EXIT_CODES`, where it can quote a value from the store.
+    `QUOTING_EXIT_CODES`, where it can quote a value from the store, and whenever `withhold`
+    is set.
     """
-    if code in QUOTING_EXIT_CODES:
+    if code == 1 and any(message in stderr for message in NO_CREATION_RULE_MESSAGES):
+        return ConfigError(
+            f"sops found no creation rule for the store {store}: it searched for .sops.yaml "
+            f"upward from {store.parent} (or read SOPS_CONFIG, if set) and found no rule "
+            "matching the store, nor a recipient variable. Put a .sops.yaml beside the store, "
+            f"in {store.parent}, with a creation rule naming your key, or set a recipient "
+            "variable such as SOPS_AGE_RECIPIENTS"
+        )
+    if withhold or code in QUOTING_EXIT_CODES:
         said = f"(exit code {code}; sops's message is withheld as it can quote the store)"
     else:
         said = f"(exit code {code}). sops said: {stderr.decode(errors='replace').strip()}"

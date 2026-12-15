@@ -5,9 +5,8 @@ file, the **store**. Any key source sops supports (age, PGP, AWS KMS, GCP KMS, A
 HashiCorp Vault) protects it; the backend runs the `sops` program and never handles keys itself.
 
 **Status:** reading, storing and deleting work (`keyring get`, `keyring set`,
-`keyring del`, and the matching `keyring` functions) in a store that exists. Creating the
-store on the first write is not supported yet, so for now make the store by hand with
-`sops`, as below. Linux and macOS only.
+`keyring del`, and the matching `keyring` functions), and the first `keyring set` creates
+the store. Linux and macOS only.
 
 ## Requirements
 
@@ -42,24 +41,53 @@ backend stores `[` as `%5B`, and `%` itself as `%25`; nothing else changes. A se
 way when you edit the store by hand.
 
 The store is `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or
-`~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set. Make it with
-`sops`, from the store's directory so that the `.sops.yaml` there chooses the keys:
+`~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set.
+
+### Creating the store
+
+The first `keyring set` creates the store, and its directory (readable by you only), with
+`sops encrypt`. The backend passes sops no keys of its own: sops takes them from a
+`.sops.yaml` creation rule, exactly as it would on the command line. The plaintext reaches
+sops on stdin and is never written to disk.
+
+The simplest setup is a `.sops.yaml` beside the store. For an age key:
 
 ```bash
-mkdir -p ~/.config/sops-keyring && cd ~/.config/sops-keyring
+mkdir -p ~/.config/sops-keyring
 ```
 
 ```bash
-printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y ~/.config/sops/age/keys.txt)" > .sops.yaml
+printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y ~/.config/sops/age/keys.txt)" > ~/.config/sops-keyring/.sops.yaml
 ```
+
+which writes:
+
+```yaml
+creation_rules:
+  - age: age1...your public key...
+```
+
+A rule may name PGP fingerprints, KMS keys or Vault paths instead, and may carry a
+`path_regex`, matched against the store's path from the directory of the `.sops.yaml`.
+
+The backend runs every sops command from the store's directory, so sops looks for
+`.sops.yaml` there and then in each parent (such as your dotfiles repository, or
+`~/.sops.yaml`); a `.sops.yaml` in whatever project calls `keyring` is never used.
+`SOPS_CONFIG` still names a config file elsewhere.
+
+Without a `.sops.yaml`, set a recipient variable for the first write instead:
 
 ```bash
-sops edit secrets.sops.yaml
+SOPS_AGE_RECIPIENTS="$(age-keygen -y ~/.config/sops/age/keys.txt)" keyring set example.com alice
 ```
 
-The backend runs every sops command from the store's directory, so a `.sops.yaml` there (or in
-a parent, such as your dotfiles repository) applies, and one in whatever project calls
-`keyring` does not.
+(`SOPS_PGP_FP`, `SOPS_KMS_ARN`, `SOPS_GCP_KMS_IDS`, `SOPS_AZURE_KEYVAULT_URLS` and
+`SOPS_VAULT_URIS` work the same way.) Only creation needs a rule or a variable: later writes
+keep the keys listed in the store itself. When sops finds neither, `keyring set` fails with
+a `ConfigError` that names the store and the directory sops searched from, and creates
+nothing.
+
+To make the store by hand instead, run `sops edit secrets.sops.yaml` from its directory.
 
 ## Selecting the backend
 
@@ -134,12 +162,12 @@ error, so code written for any backend handles it:
 
 - No key can decrypt the store: `LockedError`, a `keyring.errors.KeyringLocked`.
 - The store fails sops's integrity check (tampered or corrupted): `IntegrityError`.
-- A password could not be stored, including when the store does not exist yet:
-  `WriteError`, a `keyring.errors.PasswordSetError`, whose message gives sops's reason.
+- A password could not be stored: `WriteError`, a `keyring.errors.PasswordSetError`, whose
+  message gives sops's reason.
 - A password could not be deleted, or there was none (no such service, username or store):
   `DeleteError`, a `keyring.errors.PasswordDeleteError`.
-- A bad setting, a `sops` older than 3.11.0, or a store whose layout is wrong:
-  `ConfigError` or `StoreFormatError`.
+- A bad setting, a `sops` older than 3.11.0, no creation rule for a store that does not
+  exist yet, or a store whose layout is wrong: `ConfigError` or `StoreFormatError`.
 
 All of them are a `keyring.errors.KeyringError`. No message contains a password.
 

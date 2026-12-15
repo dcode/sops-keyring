@@ -8,9 +8,9 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** reading (#4), setting (#5) and deleting (#7) work end to end in a store made
-  by hand with `sops`: `keyring get`, `keyring set` and `keyring del`. Setting into a
-  missing store raises `PasswordSetError` until #6.
+- **State:** reading (#4), setting (#5) and deleting (#7) work end to end: `keyring get`,
+  `keyring set` and `keyring del`. The first `keyring set` creates the store with the keys
+  of the user's `.sops.yaml` creation rule or recipient variable (#6).
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -48,6 +48,16 @@ Last updated: 2026-12-15.
       to check the entry exists, then unsets the username, or the whole service when that
       was its last username (decisions 8 and 9). A missing username, service or store, and
       any sops failure, raise `DeleteError`, a `PasswordDeleteError` (decision 11)
+- [x] [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first
+      write: `Sops.create` runs `sops encrypt --input-type json --filename-override <store
+      name>` from the store's directory with the document on stdin, and renames the output
+      into place (decisions 7 and 16); `set_password` creates the store's directory (0700)
+      and, under the write lock, creates the store when `sops set` finds none (decision 9).
+      Works with a `.sops.yaml` beside the store or in a parent (also through a symbolic
+      link), with `SOPS_AGE_RECIPIENTS`, and with `SOPS_CONFIG`; a `.sops.yaml` in the
+      caller's directory is never used. No creation rule is a `ConfigError` that names the
+      store, the directory sops searched from, and both fixes. Concurrent first `keyring set`
+      processes against the real sops all land
 
 ## Confirm against the real thing
 
@@ -65,12 +75,10 @@ environment. Give the exact command to run, and tick each one when it is checked
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Item 1 can start now: #3 and #5, which it waited on, are done.
+Item 1 can start now: #4, #6 and #7, which it waited on, are done.
 
-1. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
-   Blocked by: #3, #5.
-2. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
-   `keyring`'s conformance suite. Blocked by: #4, #6, #7 (done). It adds the function that decodes
+1. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+   `keyring`'s conformance suite. Blocked by: #4, #6, #7 (all done). It adds the function that decodes
    stored names (decision 17), needed when `get_credential` lists a service's usernames.
 
 ## Later

@@ -112,18 +112,66 @@ def test_keyring_set_from_programs_writing_at_once_all_land(selected: Path) -> N
 
 
 @requires_sops
-def test_keyring_set_into_a_missing_store_fails_and_says_why(
-    selected: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_keyring_set_creates_a_missing_store_and_its_directory(
+    store_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    missing = selected.with_name("missing.sops.yaml")
-    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(missing))
+    store = store_dir / "new" / "secrets.sops.yaml"
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
+    monkeypatch.chdir(tmp_path)
+
+    result = run_keyring("set", "example.com", "alice", stdin="hunter2\n")
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert run_keyring("get", "example.com", "alice").stdout == "hunter2\n"
+    assert "hunter2" not in store.read_text()
+    assert sorted(path.name for path in store.parent.iterdir()) == [
+        store.name,
+        f"{store.name}.lock",
+    ]
+
+
+@requires_sops
+def test_keyring_set_from_programs_creating_the_store_at_once_all_land(
+    store_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = store_dir / "secrets.sops.yaml"
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
+    usernames = [f"user{number}" for number in range(4)]
+
+    writers = [
+        start_keyring("set", "example.org", username, stdin=f"{username} password\n")
+        for username in usernames
+    ]
+    outputs = [writer.communicate(timeout=60) for writer in writers]
+
+    assert [writer.returncode for writer in writers] == [0] * len(usernames), outputs
+    for username in usernames:
+        assert run_keyring("get", "example.org", username).stdout == f"{username} password\n"
+    assert sorted(path.name for path in store_dir.iterdir()) == [
+        ".sops.yaml",
+        store.name,
+        f"{store.name}.lock",
+    ]
+
+
+@requires_sops
+def test_keyring_set_without_a_creation_rule_says_how_to_add_one(
+    age_key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "bare" / "secrets.sops.yaml"
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
 
     result = run_keyring("set", "example.com", "alice", stdin="hunter2\n")
 
     assert result.returncode != 0
-    assert "does not exist" in result.stderr
+    assert f"no creation rule for the store {store}" in result.stderr
+    assert "SOPS_AGE_RECIPIENTS" in result.stderr
     assert "hunter2" not in result.stderr
-    assert not missing.exists()
+    # Only the lock file is left: no store, no copy, no plaintext.
+    assert [path.name for path in store.parent.iterdir()] == [f"{store.name}.lock"]
 
 
 @requires_sops

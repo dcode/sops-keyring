@@ -154,10 +154,10 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 - **The seam: a `Sops` protocol.** Four operations on a store path: decrypt the whole
   document (`decrypt`, #4); set one value at a key path, with the value on stdin
   (`set_value`, #5); unset one key path, succeeding if it is already gone (`unset_value`,
-  #7); and create a new
-  store from a document on stdin. Tests substitute an in-process fake; production uses the
-  subprocess adapter. The key path the backend passes is already encoded (decision 17); the
-  adapter refuses a key containing `[` rather than let sops address a different path.
+  #7); and create a new store from a document on stdin (`create`, #6). Tests substitute an
+  in-process fake; production uses the subprocess adapter. The key path the backend passes
+  is already encoded (decision 17); the adapter refuses a key containing `[` rather than let
+  sops address a different path.
 - **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
   the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
   onto the package's errors, as measured by the spike (#3) on sops 3.13.3: 100 from
@@ -170,7 +170,9 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   with two exceptions the spike found: exit 25 quotes a plaintext value a person added by
   hand, and a store that is not valid YAML or JSON (exit 1) quotes the offending text,
   whichever command read it. The adapter therefore writes its own message, naming the store
-  and the exit code, for exits 1 and 25, and passes sops's message through for the others.
+  and the exit code, for exits 1 and 25, and passes sops's message through for the others,
+  except from `create`, whose input is all plaintext: there it withholds sops's message for
+  every exit (for example, `encrypt` reports input it cannot parse with exit 2 and quotes it).
   On first use in a process (by any operation, read or write) it runs
   `sops --version --disable-version-check` and checks the first line against the minimum;
   a pass is remembered per program for the life of the process, and output it cannot parse
@@ -218,7 +220,24 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary file
    in the same directory and is renamed into place. No rule matching is a configuration
    error. The backend passes no key options of its own. Where sops looks for `.sops.yaml` is
-   decision 16.
+   decision 16. As built in #6: `set_password` first creates the store's directory (mode
+   0700, for that directory only; parents get the usual mode), then, under the write lock,
+   tries `sops set` and creates the store only when that reports it missing, with the one
+   new entry; so a first write costs no extra sops process once the store exists, and two
+   first writes take turns (decision 9). The adapter runs `sops encrypt --input-type json
+   --filename-override <store name>`: the name alone, not the absolute path, since sops
+   joins a relative name to its working directory (the store's, as found by the kernel, with
+   symbolic links resolved) and matches a rule's `path_regex` against the path from the
+   config's directory. An absolute path through a symbolic link (a `~/.config` linked into a
+   dotfiles repository) fails that match, and a `path_regex` rule then never applies;
+   measured on 3.13.3. sops writes the encrypted store to stdout; the adapter writes it to a
+   file named like decision 8's copy (mode 0600, so the store is readable by its owner
+   only), flushes it and renames it over the store, removing it in every case. "No creation
+   rule" is told from other exit-1 failures by sops's message (`no matching creation rules`
+   or `config file not found, or has no creation rules`); the error the user sees is the
+   adapter's own, naming the store, the directory sops searched upward from, and both
+   fixes. A store created by hand between the failed `sops set` and the rename is replaced;
+   writers that use the lock cannot race this way.
 8. **Writes go through sops, on a copy renamed into place.** Setting uses
    `sops set --value-stdin`; deleting uses `sops unset --idempotent`, followed by unsetting
    the service when its last username is gone (sops leaves an empty `service: {}` map
@@ -258,7 +277,8 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    `<store name>.lock` (for example `secrets.sops.yaml.lock`), created with mode 0600 and
    never removed, since removing it would let a waiting writer and a new one lock different
    files. It is empty; the README says to keep it out of git. A store whose directory does
-   not exist is reported as a missing store. The lock waits as long as the other writer
+   not exist is reported as a missing store; `set_password` creates the directory before it
+   locks (decision 7), so only a delete meets this. The lock waits as long as the other writer
    takes, which is bounded by that writer's sops timeout (decision 15).
 10. **`get_credential`.** With a username, it returns that entry or nothing. Without one, it
     returns the service's entry when there is exactly one, and the first in file order when
@@ -274,11 +294,12 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     is also a `RuntimeError`, which is what `keyring` needs to skip the backend. A store
     without the layout of decision 4 raises `StoreFormatError` (a `KeyringError`). No
     message contains a value from the store. A write that fails in sops (keys unavailable,
-    integrity, anything else) or finds no store raises `WriteError` (a `PasswordSetError`)
+    integrity, anything else) or cannot create the store's directory raises `WriteError` (a `PasswordSetError`)
     whose message names the service, the username and sops's reason, with sops's error as
     its `__cause__`, so a caller of `set_password` needs to catch only `PasswordSetError`.
     Configuration errors, including a sops that is too old, are not wrapped: they are not a
-    failure of this write but of the setup, and stay `ConfigError` (settled in #5).
+    failure of this write but of the setup, and stay `ConfigError` (settled in #5); so does
+    the missing creation rule of a first write (#6).
     Deleting follows the same rule (settled in #7): a missing username, a missing service, a
     missing store, a service that is not a map, and any failure in sops raise `DeleteError`
     (a `PasswordDeleteError`) naming the service and username, with the underlying error,

@@ -1,4 +1,5 @@
 import os
+import stat
 import string
 import subprocess
 import threading
@@ -308,18 +309,84 @@ def test_set_password_raises_a_password_set_error_when_sops_fails(
     assert "hunter2" not in message
 
 
-@pytest.mark.parametrize("relative", ["secrets.yaml", "missing-dir/secrets.yaml"])
-def test_set_password_into_a_missing_store_is_an_error_for_now(
+@pytest.mark.parametrize("relative", ["secrets.yaml", "missing/dirs/secrets.yaml"])
+def test_set_password_creates_a_missing_store_and_its_directory(
     tmp_path: Path, relative: str
 ) -> None:
-    keyring = SopsKeyring(FakeSops()).with_properties(path=str(tmp_path / relative))
+    store = tmp_path / relative
+    fake = FakeSops()
+    keyring = SopsKeyring(fake).with_properties(path=str(store))
 
-    with pytest.raises(PasswordSetError, match="does not exist") as raised:
+    keyring.set_password("https://[::1]:8080", "100%", "hunter2")
+
+    assert keyring.get_password("https://[::1]:8080", "100%") == "hunter2"
+    assert fake.documents == {store: {"https://%5B::1]:8080": {"100%25": "hunter2"}}}
+    assert store.parent.is_dir()
+
+
+def test_set_password_creates_the_stores_directory_for_the_owner_only(tmp_path: Path) -> None:
+    store = tmp_path / "sops-keyring" / "secrets.yaml"
+    keyring = SopsKeyring(FakeSops()).with_properties(path=str(store))
+
+    keyring.set_password("example.com", "alice", "hunter2")
+
+    assert stat.S_IMODE(store.parent.stat().st_mode) == 0o700
+
+
+def test_set_password_reports_a_directory_it_cannot_create(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("in the way\n")
+    store = tmp_path / "file" / "secrets.yaml"
+    keyring = SopsKeyring(FakeSops()).with_properties(path=str(store))
+
+    with pytest.raises(PasswordSetError, match="cannot create the directory") as raised:
         keyring.set_password("example.com", "alice", "hunter2")
 
     assert isinstance(raised.value, SopsKeyringError)
-    assert str(tmp_path / relative) in str(raised.value)
+    assert str(store.parent) in str(raised.value)
     assert "hunter2" not in str(raised.value)
+
+
+def test_set_password_raises_a_missing_creation_rule_unchanged(store: Path) -> None:
+    fake = FakeSops()
+    fake.creation_failure = ConfigError("sops found no creation rule for the store")
+
+    with pytest.raises(ConfigError, match="no creation rule") as raised:
+        SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
+
+    assert raised.value is fake.creation_failure
+    assert fake.documents == {}
+
+
+def test_set_password_raises_a_password_set_error_when_creation_fails(store: Path) -> None:
+    fake = FakeSops()
+    fake.creation_failure = SopsError("sops did not finish within 60 seconds")
+
+    with pytest.raises(PasswordSetError, match="did not finish") as raised:
+        SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
+
+    assert raised.value.__cause__ is fake.creation_failure
+    assert "'example.com'" in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_concurrent_first_writers_all_land(store: Path) -> None:
+    fake = FakeSops()
+    fake.write_delay = 0.05
+    usernames = [f"user{number}" for number in range(4)]
+    writers = [
+        threading.Thread(
+            target=SopsKeyring(fake).set_password, args=("example.com", username, username)
+        )
+        for username in usernames
+    ]
+
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    keyring = SopsKeyring(fake)
+    assert [keyring.get_password("example.com", username) for username in usernames] == usernames
 
 
 def test_set_password_reports_a_lock_file_it_cannot_open(store: Path) -> None:

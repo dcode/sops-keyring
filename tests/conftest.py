@@ -54,11 +54,22 @@ def make_age_key(path: Path) -> str:
 def age_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Create a throwaway age key, point sops at it, and return its public key.
 
-    Every other way sops could find a key is cleared, so no test touches the user's own keys.
+    Every other way sops could find a key or a recipient is cleared, so no test touches the
+    user's own keys or configuration.
     """
     for variable in ("SOPS_AGE_KEY", "SOPS_AGE_KEY_CMD", "SOPS_AGE_SSH_PRIVATE_KEY_FILE"):
         monkeypatch.delenv(variable, raising=False)
-    monkeypatch.delenv("SOPS_CONFIG", raising=False)
+    # Nor may a recipient variable from the caller's environment choose the keys.
+    for variable in (
+        "SOPS_CONFIG",
+        "SOPS_AGE_RECIPIENTS",
+        "SOPS_PGP_FP",
+        "SOPS_KMS_ARN",
+        "SOPS_GCP_KMS_IDS",
+        "SOPS_AZURE_KEYVAULT_URLS",
+        "SOPS_VAULT_URIS",
+    ):
+        monkeypatch.delenv(variable, raising=False)
     key = tmp_path / "keys" / "age.txt"
     key.parent.mkdir()
     monkeypatch.setenv("SOPS_AGE_KEY_FILE", str(key))

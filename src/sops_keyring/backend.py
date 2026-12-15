@@ -260,6 +260,10 @@ class SopsKeyring(KeyringBackend):
     def set_password(self, service: str, username: str, password: str) -> None:
         """Store `password` for `username` under `service`, replacing any password there.
 
+        The first write creates the store, and its directory, with the keys named by the
+        `.sops.yaml` creation rule sops finds from the store's directory, or by a recipient
+        variable (decisions 7 and 16).
+
         Args:
             service: The service name.
             username: The username.
@@ -267,21 +271,31 @@ class SopsKeyring(KeyringBackend):
 
         Raises:
             ConfigError: The store's extension is not one sops reads as YAML or JSON, the
-                timeout is not a positive number, or sops cannot be run or is too old.
-            WriteError: The store does not exist yet, or sops could not change it (a
-                `PasswordSetError`). The error sops raised, if any, is its `__cause__`.
+                timeout is not a positive number, sops cannot be run or is too old, or sops
+                found no creation rule for a store that does not exist yet.
+            WriteError: sops could not change or create the store, or its directory cannot
+                be created (a `PasswordSetError`). The error sops raised, if any, is its
+                `__cause__`.
         """
         store = self._store()
         runner = self._sops()
         entry = f"service {service!r}, username {username!r}"
         try:
-            with write_lock(store):
-                runner.set_value(store, (stored_name(service), stored_name(username)), password)
-        except StoreMissingError:
+            # Only the directory the store goes in is private; parents get the usual mode.
+            store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as error:
             raise WriteError(
-                f"cannot store the password for {entry}: the store {store} does not exist, "
-                "and sops-keyring cannot create one yet; make it with sops first"
+                f"cannot store the password for {entry}: cannot create the directory "
+                f"{store.parent}: {error.strerror}"
             ) from None
+        keys = (stored_name(service), stored_name(username))
+        try:
+            # The lock covers creation too, so two first writes cannot both create the store.
+            with write_lock(store):
+                try:
+                    runner.set_value(store, keys, password)
+                except StoreMissingError:
+                    runner.create(store, {keys[0]: {keys[1]: password}})
         except ConfigError, WriteError:
             raise
         except SopsKeyringError as error:

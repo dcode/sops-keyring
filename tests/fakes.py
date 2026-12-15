@@ -14,6 +14,8 @@ class FakeSops:
     Attributes:
         documents: The plaintext document of each store that exists.
         failure: When set, every operation raises it, the way sops would fail.
+        creation_failure: When set, creating a store raises it, as sops does when it finds
+            no creation rule.
         write_delay: Seconds each write waits between reading the store and writing it back,
             as sops does between decrypting and re-encrypting, so that unlocked concurrent
             writes lose updates.
@@ -23,6 +25,7 @@ class FakeSops:
         """Start with the given stores, or none."""
         self.documents: dict[Path, dict[str, object]] = dict(documents or {})
         self.failure: SopsKeyringError | None = None
+        self.creation_failure: SopsKeyringError | None = None
         self.write_delay = 0.0
 
     def decrypt(self, store: Path) -> dict[str, object]:
@@ -64,3 +67,14 @@ class FakeSops:
             node.pop(keys[-1], None)
         time.sleep(self.write_delay)
         self.documents[store] = document
+
+    def create(self, store: Path, document: Mapping[str, object]) -> None:
+        """Create the store holding a copy of `document`, as `sops encrypt` would."""
+        failure = self.failure or self.creation_failure
+        if failure is not None:
+            raise failure
+        if not store.parent.is_dir():
+            raise StoreMissingError(f"the directory of the store {store} does not exist")
+        created = copy.deepcopy(dict(document))
+        time.sleep(self.write_delay)
+        self.documents[store] = created
