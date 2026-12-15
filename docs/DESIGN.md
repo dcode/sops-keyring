@@ -169,8 +169,9 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   file as 100 and 3.13.3 never returns 111 or 52. sops's messages name keys, not values,
   with two exceptions the spike found: exit 25 quotes a plaintext value a person added by
   hand, and a store that is not valid YAML or JSON (exit 1) quotes the offending text,
-  whichever command read it. The adapter therefore writes its own message, naming the store
-  and the exit code, for exits 1 and 25, and passes sops's message through for the others,
+  whichever command read it; and a crash (a Go panic, exit 2) prints a stack trace. The
+  adapter therefore writes its own message, naming the store and the exit code, for exits
+  1, 2 and 25, and passes sops's message through for the others,
   except from `create`, whose input is all plaintext: there it withholds sops's message for
   every exit (for example, `encrypt` reports input it cannot parse with exit 2 and quotes it).
   On first use in a process (by any operation, read or write) it runs
@@ -217,27 +218,26 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    spec says.
 7. **Creating the store.** The first `set_password` against a missing store creates it with
    `sops encrypt --filename-override <store>`, reading the document from stdin, so
-   `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary file
-   in the same directory and is renamed into place. No rule matching is a configuration
+   `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary
+   file in the same directory and is renamed into place. No rule matching is a configuration
    error. The backend passes no key options of its own. Where sops looks for `.sops.yaml` is
    decision 16. As built in #6: `set_password` first creates the store's directory (mode
    0700, for that directory only; parents get the usual mode), then, under the write lock,
-   tries `sops set` and creates the store only when that reports it missing, with the one
-   new entry; so a first write costs no extra sops process once the store exists, and two
-   first writes take turns (decision 9). The adapter runs `sops encrypt --input-type json
-   --filename-override <store name>`: the name alone, not the absolute path, since sops
-   joins a relative name to its working directory (the store's, as found by the kernel, with
-   symbolic links resolved) and matches a rule's `path_regex` against the path from the
-   config's directory. An absolute path through a symbolic link (a `~/.config` linked into a
-   dotfiles repository) fails that match, and a `path_regex` rule then never applies;
-   measured on 3.13.3. sops writes the encrypted store to stdout; the adapter writes it to a
-   file named like decision 8's copy (mode 0600, so the store is readable by its owner
-   only), flushes it and renames it over the store, removing it in every case. "No creation
-   rule" is told from other exit-1 failures by sops's message (`no matching creation rules`
-   or `config file not found, or has no creation rules`); the error the user sees is the
-   adapter's own, naming the store, the directory sops searched upward from, and both
-   fixes. A store created by hand between the failed `sops set` and the rename is replaced;
-   writers that use the lock cannot race this way.
+   decrypts the store (decision 8) and creates it only when that reports it missing, with
+   the one new entry; so two first writes take turns (decision 9). The adapter runs `sops
+   encrypt --input-type json --filename-override <store name>`: the name alone, not the
+   absolute path, since sops joins a relative name to its working directory (the store's, as
+   found by the kernel, with symbolic links resolved) and matches a rule's `path_regex`
+   against the path from the config's directory. An absolute path through a symbolic link (a
+   `~/.config` linked into a dotfiles repository) fails that match, and a `path_regex` rule
+   then never applies; measured on 3.13.3. sops writes the encrypted store to stdout; the
+   adapter writes it to a file named like decision 8's copy (mode 0600, so the store is
+   readable by its owner only), flushes it and renames it over the store, removing it in
+   every case. "No creation rule" is told from other exit-1 failures by sops's message (`no
+   matching creation rules` or `config file not found, or has no creation rules`); the error
+   the user sees is the adapter's own, naming the store, the directory sops searched upward
+   from, and both fixes. A store created by hand between the failed decrypt and the rename
+   is replaced; writers that use the lock cannot race this way.
 8. **Writes go through sops, on a copy renamed into place** (accepted by the owner on
    2026-12-15, after the spike). Setting uses
    `sops set --value-stdin`; deleting uses `sops unset --idempotent`, followed by unsetting
@@ -262,10 +262,16 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    cannot be addressed (exit 7), and a name such as `x"]["y` would address a different
    path. Decision 17 handles such names by escaping them in the store. As built in #5: the
    copy is named `.<store name>.<random><store extension>`, is flushed to disk before the
-   rename, and is removed in every case. A write does not decrypt the store first, so it
-   costs one sops process; the price is that a service a person hand-edited into something
-   other than a map is replaced by a map holding the new entry, as `sops set` does, where a
-   read would have reported it (decision 4). As built in #7: a delete decrypts the store
+   rename, and is removed in every case. **A set checks the service first** (changed after
+   the code review): under the write lock it decrypts the store and refuses, with the
+   `StoreFormatError` a read raises, a service whose value is not a map, then runs
+   `sops set`; so a set costs two sops processes. Without the check, `sops set` silently
+   replaced a service a person hand-edited into a string or number with a map holding the
+   new entry, losing what was there, and crashed (a Go panic, exit 2, with a stack trace)
+   on a list. A delete already reported such a service, so set and delete now agree with
+   reads (decision 4). The adapter also never passes on what sops prints when it crashes:
+   for exit 2, from any command, it writes its own message naming the store and the exit
+   code. As built in #7: a delete decrypts the store
    under the lock to check that the entry exists (decision 9), so it costs two sops
    processes. When the entry is its service's last username, it unsets the service alone
    instead of the username and then the service: one `sops unset`, one rename, and no moment
@@ -303,7 +309,9 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     message contains a value from the store. A write that fails in sops (keys unavailable,
     integrity, anything else) or cannot create the store's directory raises `WriteError` (a `PasswordSetError`)
     whose message names the service, the username and sops's reason, with sops's error as
-    its `__cause__`, so a caller of `set_password` needs to catch only `PasswordSetError`.
+    its `__cause__`, so a caller of `set_password` needs to catch only `PasswordSetError`. So
+    does a service that is not a map, which a set refuses rather than replace (decision 8),
+    with the `StoreFormatError` as its `__cause__`.
     Configuration errors, including a sops that is too old, are not wrapped: they are not a
     failure of this write but of the setup, and stay `ConfigError` (settled in #5); so does
     the missing creation rule of a first write (#6).
@@ -313,7 +321,7 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     if any, as its `__cause__`, so a caller of `delete_password` needs to catch only
     `PasswordDeleteError`; configuration errors stay `ConfigError`.
 12. **No cache.** Every call runs sops, so a store changed by `git pull` or another process is
-    seen immediately and decrypted values do not linger. The cost is one sops process per
+    seen immediately and decrypted values do not linger. The cost is a sops process per
     call; a cache can come later if that proves too slow.
 13. **Linux and macOS only.** That is what CI tests and what `fcntl` supports. Windows is out
     of scope for version 1.

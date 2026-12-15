@@ -226,6 +226,27 @@ def test_keyring_reads_changes_and_deletes_names_holding_percent_as_written_by_h
 
 
 @requires_sops
+@pytest.mark.parametrize("entries", ["handwritten-note", ["alice"]])
+def test_keyring_set_refuses_to_replace_a_service_that_is_not_a_map(
+    store_dir: Path, make_store: MakeStore, monkeypatch: pytest.MonkeyPatch, entries: object
+) -> None:
+    store = make_store(store_dir / "secrets.sops.yaml", {"example.com": entries})
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
+    before = store.read_bytes()
+
+    result = run_keyring("set", "example.com", "alice", stdin="hunter2\n")
+
+    assert result.returncode != 0
+    assert "WriteError" in result.stderr
+    assert "service 'example.com'" in result.stderr
+    assert "not a map" in result.stderr
+    assert "goroutine" not in result.stderr
+    assert "hunter2" not in result.stderr
+    assert store.read_bytes() == before
+
+
+@requires_sops
 def test_keyring_del_removes_the_entry_and_its_emptied_service(selected: Path) -> None:
     run_keyring("set", "example.com", "bob", stdin="two\n")
 

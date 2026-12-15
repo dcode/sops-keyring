@@ -333,6 +333,22 @@ def test_every_short_name_round_trips_as_service_and_username(store: Path) -> No
         assert (credential.username, credential.password) == (name, f"password of {name!r}")
 
 
+@pytest.mark.parametrize("entries", ["handwritten-note", 1234, ["alice"], None])
+def test_set_password_refuses_to_replace_a_service_that_is_not_a_map(
+    store: Path, entries: object
+) -> None:
+    fake = FakeSops({store: {"example.com": entries, "example.org": {"bob": "two"}}})
+
+    with pytest.raises(PasswordSetError, match=r"service 'example\.com'") as raised:
+        SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
+
+    assert isinstance(raised.value.__cause__, StoreFormatError)
+    assert "not a map" in str(raised.value)
+    assert "handwritten-note" not in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+    assert fake.documents[store] == {"example.com": entries, "example.org": {"bob": "two"}}
+
+
 def test_concurrent_writers_all_land(store: Path) -> None:
     fake = FakeSops({store: {}})
     fake.write_delay = 0.05

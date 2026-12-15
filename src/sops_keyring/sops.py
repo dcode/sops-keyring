@@ -45,6 +45,13 @@ VERSION_PATTERN = re.compile(r"sops (\d+)\.(\d+)\.(\d+)")
 _checked_programs: set[str] = set()
 """The programs whose version passed the check in this process, so it runs once each."""
 
+CRASH_EXIT_CODE: int = 2
+"""sops crashed (a Go panic, which prints a stack trace) or could not read its input file.
+
+sops 3.13.3 panics with this code when `set` or `unset` meets a list where the key path
+expects a map, and `encrypt` uses it for input it cannot parse.
+"""
+
 QUOTING_EXIT_CODES: frozenset[int] = frozenset({1, 25})
 """Exits whose sops message can quote plaintext from the store, so it is never shown.
 
@@ -393,8 +400,8 @@ def _error_for(
     """Map a failed sops run onto this package's errors.
 
     sops's own message names files and keys, so it is passed on, except for the exits in
-    `QUOTING_EXIT_CODES`, where it can quote a value from the store, and whenever `withhold`
-    is set.
+    `QUOTING_EXIT_CODES`, where it can quote a value from the store, for a crash, where it is
+    a stack trace, and whenever `withhold` is set.
     """
     if code == 1 and any(message in stderr for message in NO_CREATION_RULE_MESSAGES):
         return ConfigError(
@@ -404,7 +411,12 @@ def _error_for(
             f"in {store.parent}, with a creation rule naming your key, or set a recipient "
             "variable such as SOPS_AGE_RECIPIENTS"
         )
-    if withhold or code in QUOTING_EXIT_CODES:
+    if code == CRASH_EXIT_CODE:
+        said = (
+            f"(exit code {code}; sops crashed or could not read its input, and its message "
+            "is withheld)"
+        )
+    elif withhold or code in QUOTING_EXIT_CODES:
         said = f"(exit code {code}; sops's message is withheld as it can quote the store)"
     else:
         said = f"(exit code {code}). sops said: {stderr.decode(errors='replace').strip()}"

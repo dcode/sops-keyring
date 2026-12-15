@@ -73,7 +73,9 @@ Last updated: 2026-12-15.
       are escaped only when sops cannot hold them (`[`, a control character, or a leading
       `%%`), so a store made by hand with `%` in its names (`https://h/a%20b`,
       `bob%40example.com`) reads, changes, deletes and round-trips through
-      `get_credential` as written (decision 17 rewritten)
+      `get_credential` as written (decision 17 rewritten). A set refuses a service whose
+      value is not a map instead of replacing it or crashing sops (decision 8), and a sops
+      crash (exit 2) never shows its Go stack trace
 
 ## Confirm against the real thing
 

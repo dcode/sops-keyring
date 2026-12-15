@@ -385,7 +385,8 @@ class SopsKeyring(KeyringBackend):
 
         The first write creates the store, and its directory, with the keys named by the
         `.sops.yaml` creation rule sops finds from the store's directory, or by a recipient
-        variable (decisions 7 and 16).
+        variable (decisions 7 and 16). A service whose value is not a map, as a person may
+        leave it, is reported rather than replaced (decision 8).
 
         Args:
             service: The service name.
@@ -396,9 +397,9 @@ class SopsKeyring(KeyringBackend):
             ConfigError: The store's extension is not one sops reads as YAML or JSON, the
                 timeout is not a positive number, sops cannot be run or is too old, or sops
                 found no creation rule for a store that does not exist yet.
-            WriteError: sops could not change or create the store, or its directory cannot
-                be created (a `PasswordSetError`). The error sops raised, if any, is its
-                `__cause__`.
+            WriteError: The service is not a map, sops could not read, change or create the
+                store, or its directory cannot be created (a `PasswordSetError`). The error
+                behind it, if any, is its `__cause__`.
         """
         store = self._store()
         runner = self._sops()
@@ -416,9 +417,13 @@ class SopsKeyring(KeyringBackend):
             # The lock covers creation too, so two first writes cannot both create the store.
             with write_lock(store):
                 try:
-                    runner.set_value(store, keys, password)
+                    document = runner.decrypt(store)
                 except StoreMissingError:
                     runner.create(store, {keys[0]: {keys[1]: password}})
+                else:
+                    # `sops set` would replace a service that is not a map, or crash on a list.
+                    usernames(document, service, store)
+                    runner.set_value(store, keys, password)
         except ConfigError, WriteError:
             raise
         except SopsKeyringError as error:

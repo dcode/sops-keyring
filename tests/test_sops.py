@@ -380,6 +380,54 @@ def test_write_failure_withholds_sops_message_and_leaves_no_copy(
     assert [path.name for path in directory.iterdir()] == [store.name]
 
 
+@requires_sops
+def test_set_value_through_a_list_never_shows_the_stack_trace_of_sops_crashing(
+    store_dir: Path, make_store: MakeStore
+) -> None:
+    store = make_store(store_dir / "secrets.sops.yaml", {"example.com": ["hunter2"]})
+    before = store.read_bytes()
+
+    with pytest.raises(SopsError, match="exit code 2") as raised:
+        SubprocessSops().set_value(store, ("example.com", "alice"), "new")
+
+    message = str(raised.value)
+    assert "crashed" in message
+    assert "goroutine" not in message
+    assert "panic" not in message
+    assert store.read_bytes() == before
+    assert sorted(path.name for path in store_dir.iterdir()) == [".sops.yaml", store.name]
+
+
+PANIC = "echo 'panic: interface conversion' >&2; echo 'goroutine 1 [running]:' >&2; exit 2"
+"""Shell that fails the way sops does when it crashes: a Go stack trace and exit code 2."""
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda sops, store: sops.decrypt(store),
+        lambda sops, store: sops.set_value(store, ("example.com", "alice"), "new"),
+        lambda sops, store: sops.unset_value(store, ("example.com", "alice")),
+    ],
+    ids=["decrypt", "set", "unset"],
+)
+def test_a_crash_of_sops_is_reported_without_its_stack_trace(
+    tmp_path: Path, operation: Callable[[SubprocessSops, Path], object]
+) -> None:
+    program = write_program(tmp_path / "fake-sops", PANIC)
+    store = tmp_path / "secrets.yaml"
+    store.write_text("before\n")
+
+    with pytest.raises(SopsError, match="exit code 2") as raised:
+        operation(SubprocessSops(program=str(program)), store)
+
+    message = str(raised.value)
+    assert str(store) in message
+    assert "crashed" in message
+    assert "goroutine" not in message
+    assert "panic" not in message
+
+
 @each_write
 @pytest.mark.parametrize("relative", ["missing.yaml", "missing-dir/missing.yaml"])
 def test_writes_report_a_missing_store(tmp_path: Path, relative: str, write: Write) -> None:
