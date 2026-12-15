@@ -82,7 +82,9 @@ Item 1 can start now: #4, #6 and #7, which it waited on, are done.
    stored names (decision 17), needed when `get_credential` lists a service's usernames.
    In progress: names are now also encoded for control characters (decision 17), as the
    conformance suite found that sops's YAML output loses a name that starts with a tab and
-   holds a newline.
+   holds a newline. `get_credential` works with and without a username (decision 10), and
+   decodes the username it reads from the store; `keyring get --mode creds <service>` prints
+   it. Left: the conformance suite at both seams, and the key sources to confirm.
 
 ## Later
 

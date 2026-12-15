@@ -283,6 +283,12 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 10. **`get_credential`.** With a username, it returns that entry or nothing. Without one, it
     returns the service's entry when there is exactly one, and the first in file order when
     there are several, matching the OS keychain backends.
+    As built in #8: the first in file order is the first username in the decrypted
+    document, since sops decrypts a YAML or JSON store keeping its order and Python's `dict`
+    keeps it too. A service with no usernames (a hand-edited `service: {}`) and a store that
+    does not exist yet give nothing, as a missing service does. A first password that is not
+    a string is the same `StoreFormatError` as for `get_password`; the backend does not skip
+    to a later username, since a store with that error needs fixing either way.
 11. **Errors.** One base, `SopsKeyringError`, with a subclass per failure a caller can act
     on, each also subclassing the matching `keyring` error so existing callers catch it:
     keys unavailable → `KeyringLocked`; a failed write → `PasswordSetError`; deleting a
@@ -355,6 +361,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     spaces and Unicode line separators, and 1,500 random names from the suite's alphabets,
     round-trip through a YAML store. This also keeps a NUL, which cannot appear in a command
     line, out of sops's key path. A space and every non-ASCII character are stored as given.
+    **Decoding (#8).** `get_credential` without a username returns a username read from the
+    store, so it decodes the stored name: each `%25`, `%5B` and `%XX` of a control character,
+    in uppercase as the backend writes them, becomes its character, in one pass from left to
+    right. Any other `%` (one written by hand, or a lowercase escape) stays as it is, so a
+    hand-edited name is returned rather than refused.
 
 ### Tooling and code style
 

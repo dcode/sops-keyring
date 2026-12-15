@@ -5,8 +5,8 @@ file, the **store**. Any key source sops supports (age, PGP, AWS KMS, GCP KMS, A
 HashiCorp Vault) protects it; the backend runs the `sops` program and never handles keys itself.
 
 **Status:** reading, storing and deleting work (`keyring get`, `keyring set`,
-`keyring del`, and the matching `keyring` functions), and the first `keyring set` creates
-the store. Linux and macOS only.
+`keyring del`, and the matching `keyring` functions, `get_credential` included), and the
+first `keyring set` creates the store. Linux and macOS only.
 
 ## Requirements
 
@@ -135,6 +135,10 @@ renamed over the store, under the same lock, and leaves every other ciphertext a
 Deleting an entry that is not there fails with `DeleteError`.
 
 `keyring get` prints nothing (and exits 1) when the store has no such service or username.
+
+Without a username, `keyring get --mode creds example.com` (or
+`keyring.get_credential("example.com", None)` in Python) gives the service's username and
+password: its only username, or the first in the store's order when it has several.
 `keyring --list-backends` lists the backend as `sops_keyring.backend.SopsKeyring` with its
 priority; it is missing from the list when `sops` cannot be found.
 

@@ -15,6 +15,7 @@ from typing import override
 
 from keyring.backend import KeyringBackend
 from keyring.compat import properties
+from keyring.credentials import Credential, SimpleCredential
 
 from sops_keyring.errors import (
     ConfigError,
@@ -59,6 +60,9 @@ def parse_number(text: str | float) -> float:
 ESCAPED = re.compile(r"[%\[\x00-\x1f\x7f]")
 """The characters a stored name holds as `%XX` (decision 17)."""
 
+ESCAPE = re.compile(r"%(25|5B|[01][0-9A-F]|7F)")
+"""An escape `stored_name` writes, with the character's hex code as its group."""
+
 
 def stored_name(name: str) -> str:
     """Return a service name or username as the store holds it (decision 17).
@@ -76,6 +80,46 @@ def stored_name(name: str) -> str:
         The name with each of `%`, `[`, U+0000 to U+001F and U+007F written as `%XX`.
     """
     return ESCAPED.sub(lambda found: f"%{ord(found.group()):02X}", name)
+
+
+def given_name(stored: str) -> str:
+    """Return the name a caller gave for a service name or username the store holds.
+
+    Undoes `stored_name`. Only the escapes it writes (`%25`, `%5B`, and `%` with two
+    uppercase hex digits for a control character) are decoded, in one pass; any other `%`,
+    such as one written by hand, stays as it is (decision 17).
+
+    Args:
+        stored: The name as the store holds it.
+
+    Returns:
+        The name with each escape replaced by its character.
+    """
+    return ESCAPE.sub(lambda found: chr(int(found.group(1), 16)), stored)
+
+
+def password_of(entries: dict[str, object], stored: str, service: str, store: Path) -> str:
+    """Return the password a service's map holds for a username, checking that it is text.
+
+    Args:
+        entries: The service's map of stored usernames to passwords.
+        stored: The username as the store holds it; it must be in `entries`.
+        service: The service name, as a caller gave it, for the error message.
+        store: The store's path, for the error message.
+
+    Returns:
+        The password.
+
+    Raises:
+        StoreFormatError: The password is not a string.
+    """
+    password = entries[stored]
+    if not isinstance(password, str):
+        raise StoreFormatError(
+            f"the password for service {service!r}, username {given_name(stored)!r} in the "
+            f"store {store} is not a string"
+        )
+    return password
 
 
 def usernames(document: dict[str, object], service: str, store: Path) -> dict[str, object] | None:
@@ -218,20 +262,66 @@ class SopsKeyring(KeyringBackend):
             SopsError: sops failed for another reason, or did not finish in time.
         """
         store = self._store()
+        entries = self._usernames(store, service)
+        if entries is None or stored_name(username) not in entries:
+            return None
+        return password_of(entries, stored_name(username), service, store)
+
+    @override
+    def get_credential(self, service: str, username: str | None) -> Credential | None:
+        """Return a username and password stored under `service`.
+
+        Args:
+            service: The service name.
+            username: The username, or `None` for the service's only username, or its first
+                in the store's order when it has several (decision 10).
+
+        Returns:
+            The credential, or `None` when the store has no such entry, no such service, or
+            the service has no usernames.
+
+        Raises:
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, or the
+                timeout is not a positive number.
+            StoreFormatError: The service is not a map, or the password is not a string.
+            LockedError: None of the store's keys is available (a `KeyringLocked`).
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: sops failed for another reason, or did not finish in time.
+        """
+        if username is not None:
+            password = self.get_password(service, username)
+            return None if password is None else SimpleCredential(username, password)
+        store = self._store()
+        entries = self._usernames(store, service)
+        if not entries:
+            return None
+        # dict keeps the order sops decrypted the store in, which is the file's order.
+        stored = next(iter(entries))
+        return SimpleCredential(given_name(stored), password_of(entries, stored, service, store))
+
+    def _usernames(self, store: Path, service: str) -> dict[str, object] | None:
+        """Decrypt the store and return the usernames it holds for a service.
+
+        Args:
+            store: The store's absolute path.
+            service: The service name, as a caller gave it.
+
+        Returns:
+            The service's map of stored usernames to passwords, or `None` when the store or
+            the service does not exist.
+
+        Raises:
+            ConfigError: The timeout is not a positive number.
+            StoreFormatError: The service is not a map.
+            LockedError: None of the store's keys is available (a `KeyringLocked`).
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: sops failed for another reason, or did not finish in time.
+        """
         try:
             document = self._sops().decrypt(store)
         except StoreMissingError:
             return None
-        entries = usernames(document, service, store)
-        if entries is None or stored_name(username) not in entries:
-            return None
-        password = entries[stored_name(username)]
-        if not isinstance(password, str):
-            raise StoreFormatError(
-                f"the password for service {service!r}, username {username!r} in the store "
-                f"{store} is not a string"
-            )
-        return password
+        return usernames(document, service, store)
 
     def _sops(self) -> Sops:
         """Return the runner given at creation, or one for the sops program.

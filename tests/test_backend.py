@@ -705,3 +705,120 @@ def test_concurrent_deletes_of_every_username_remove_the_service(store: Path) ->
         writer.join()
 
     assert fake.documents[store] == {"other": {}}
+
+
+def test_get_credential_without_a_username_returns_the_services_only_entry(store: Path) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": "s3cret"}, "example.org": {"bob": "x"}}})
+
+    credential = SopsKeyring(fake).get_credential("example.com", None)
+
+    assert credential is not None
+    assert (credential.username, credential.password) == ("alice", "s3cret")
+
+
+def test_get_credential_without_a_username_returns_the_first_entry_in_file_order(
+    store: Path,
+) -> None:
+    fake = FakeSops({store: {"example.com": {"carol": "one", "alice": "two", "bob": "three"}}})
+
+    credential = SopsKeyring(fake).get_credential("example.com", None)
+
+    assert credential is not None
+    assert (credential.username, credential.password) == ("carol", "one")
+
+
+@pytest.mark.parametrize("username", ["bob", ""])
+def test_get_credential_with_a_username_returns_that_entry(store: Path, username: str) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": "one", username: "two"}}})
+
+    credential = SopsKeyring(fake).get_credential("example.com", username)
+
+    assert credential is not None
+    assert (credential.username, credential.password) == (username, "two")
+
+
+@pytest.mark.parametrize(
+    ("service", "username"),
+    [
+        ("example.com", "bob"),
+        ("example.org", "alice"),
+        ("example.org", None),
+        ("empty.example.com", None),
+        ("empty.example.com", "alice"),
+    ],
+)
+def test_get_credential_returns_none_for_a_missing_entry(
+    store: Path, service: str, username: str | None
+) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": "s3cret"}, "empty.example.com": {}}})
+
+    assert SopsKeyring(fake).get_credential(service, username) is None
+
+
+@pytest.mark.parametrize("username", ["alice", None])
+def test_get_credential_returns_none_when_the_store_does_not_exist(
+    store: Path, username: str | None
+) -> None:
+    assert SopsKeyring(FakeSops()).get_credential("example.com", username) is None
+
+
+@pytest.mark.parametrize(
+    ("stored", "username"),
+    [
+        ("100%25", "100%"),
+        ("%5B::1]", "[::1]"),
+        ("%255B", "%5B"),
+        ("%25%5B%09%0A%00%1F%7F", "%[\t\n\x00\x1f\x7f"),
+        ("alice@example.com", "alice@example.com"),
+        # Only the escapes the backend writes are decoded; a hand-written `%` stays.
+        ("50% off %5b %41 %2", "50% off %5b %41 %2"),
+    ],
+)
+def test_get_credential_without_a_username_decodes_the_stored_username(
+    store: Path, stored: str, username: str
+) -> None:
+    fake = FakeSops({store: {"https://%5B::1]:8080": {stored: "s3cret"}}})
+
+    credential = SopsKeyring(fake).get_credential("https://[::1]:8080", None)
+
+    assert credential is not None
+    assert (credential.username, credential.password) == (username, "s3cret")
+
+
+@pytest.mark.parametrize("username", ["[x]%", None])
+def test_get_credential_returns_what_set_password_stored(store: Path, username: str | None) -> None:
+    keyring = SopsKeyring(FakeSops())
+    keyring.set_password("[svc]\t%", "[x]%", "s3cret")
+
+    credential = keyring.get_credential("[svc]\t%", username)
+
+    assert credential is not None
+    assert (credential.username, credential.password) == ("[x]%", "s3cret")
+
+
+@pytest.mark.parametrize("value", [1234, None, ["hunter2"], {"hunter2": "x"}])
+@pytest.mark.parametrize("username", ["100%", None])
+def test_get_credential_rejects_a_value_that_is_not_a_string(
+    store: Path, value: object, username: str | None
+) -> None:
+    fake = FakeSops({store: {"example.com": {"100%25": value, "bob": "s3cret"}}})
+
+    with pytest.raises(StoreFormatError) as raised:
+        SopsKeyring(fake).get_credential("example.com", username)
+
+    message = str(raised.value)
+    assert "service 'example.com', username '100%'" in message
+    assert "hunter2" not in message
+    assert "1234" not in message
+
+
+@pytest.mark.parametrize("username", ["alice", None])
+def test_get_credential_rejects_a_service_that_is_not_a_map(
+    store: Path, username: str | None
+) -> None:
+    fake = FakeSops({store: {"example.com": "hunter2"}})
+
+    with pytest.raises(StoreFormatError, match=r"service 'example\.com'") as raised:
+        SopsKeyring(fake).get_credential("example.com", username)
+
+    assert "hunter2" not in str(raised.value)

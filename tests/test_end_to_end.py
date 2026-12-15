@@ -181,6 +181,24 @@ def test_keyring_set_without_a_creation_rule_says_how_to_add_one(
 
 
 @requires_sops
+def test_keyring_get_without_a_username_prints_the_first_entry_in_file_order(
+    store_dir: Path, make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(
+        store_dir / "secrets.sops.yaml",
+        {"https://%5B::1]": {"%5Bcarol] 100%25": "first", "alice": "second"}},
+    )
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
+
+    found = run_keyring("get", "--mode", "creds", "https://[::1]")
+    missing = run_keyring("get", "--mode", "creds", "example.org")
+
+    assert (found.returncode, found.stdout, found.stderr) == (0, "[carol] 100%\nfirst\n", "")
+    assert (missing.returncode, missing.stdout) == (1, "")
+
+
+@requires_sops
 def test_keyring_del_removes_the_entry_and_its_emptied_service(selected: Path) -> None:
     run_keyring("set", "example.com", "bob", stdin="two\n")
 
