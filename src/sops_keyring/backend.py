@@ -26,19 +26,13 @@ from sops_keyring.errors import (
     WriteError,
 )
 from sops_keyring.names import MARKER, StoredName, given_name, stored_name
-from sops_keyring.sops import Sops, SubprocessSops
+from sops_keyring.sops import DEFAULT_PROGRAM, DEFAULT_TIMEOUT, Sops, SubprocessSops
 
 STORE_SUFFIXES: frozenset[str] = frozenset({".yaml", ".yml", ".json"})
 """The store extensions sops reads as YAML or JSON, the formats that can nest."""
 
 PRIORITY_VARIABLE: str = "SOPS_KEYRING_PRIORITY"
 """The environment variable that sets the backend's priority."""
-
-DEFAULT_PROGRAM: str = "sops"
-"""The sops program, looked up on `PATH`, when `KEYRING_PROPERTY_SOPS` is not set."""
-
-DEFAULT_TIMEOUT: float = 60.0
-"""Seconds each sops call may take: generous, as a passphrase prompt may wait on a person."""
 
 
 def parse_number(value: str | float) -> float:

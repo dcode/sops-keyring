@@ -24,6 +24,12 @@ from sops_keyring.errors import (
     StoreMissingError,
 )
 
+DEFAULT_PROGRAM: str = "sops"
+"""The sops program, looked up on `PATH`, when `KEYRING_PROPERTY_SOPS` is not set."""
+
+DEFAULT_TIMEOUT: float = 60.0
+"""Seconds each sops call may take: generous, as a passphrase prompt may wait on a person."""
+
 # Exit codes measured on sops 3.13.3 by the spike (#3); see DESIGN.md, "Spike: the sops command
 # line". 111 and 52 are defined by sops but no code path returns them.
 MISSING_EXIT_CODE: int = 100
@@ -178,7 +184,7 @@ class SubprocessSops:
     sops looks for `.sops.yaml` beside the store rather than wherever the caller is.
     """
 
-    def __init__(self, program: str = "sops", timeout: float = 60.0) -> None:
+    def __init__(self, program: str = DEFAULT_PROGRAM, timeout: float = DEFAULT_TIMEOUT) -> None:
         """Configure how sops runs.
 
         Args:
@@ -190,12 +196,7 @@ class SubprocessSops:
 
     def decrypt(self, store: Path) -> dict[str, object]:
         """Decrypt the whole store. See `Sops.decrypt`."""
-        # The store's directory becomes sops's working directory, so it must exist; checking
-        # the store itself here gives one clear error for both. sops's own exit 100 still
-        # covers a store removed in between.
-        if not store.exists():
-            raise StoreMissingError(f"the store {store} does not exist")
-        self._check_version(store)
+        self._prepare(store)
         # JSON output whatever the store's format, so the standard library can parse it.
         return json.loads(self._run(store, "decrypt", "--output-type", "json", str(store)))
 
@@ -246,9 +247,7 @@ class SubprocessSops:
         """
         if any("[" in key for key in keys):
             raise ValueError("sops cannot address a key containing '['")
-        if not store.exists():
-            raise StoreMissingError(f"the store {store} does not exist")
-        self._check_version(store)
+        self._prepare(store)
         with _replacement(store) as copy:
             try:
                 shutil.copyfile(store, copy)
@@ -292,6 +291,25 @@ class SubprocessSops:
                 written.write_bytes(encrypted)
         except OSError as error:
             raise SopsError(f"cannot write the store {store}: {error.strerror}") from None
+
+    def _prepare(self, store: Path) -> None:
+        """Check, before sops reads or changes the store, that it exists and sops is new enough.
+
+        The store's directory becomes sops's working directory, so it must exist; checking
+        the store itself gives one clear error for both. sops's own exit 100 still covers a
+        store removed in between.
+
+        Args:
+            store: The absolute path of the store.
+
+        Raises:
+            StoreMissingError: The store does not exist.
+            ConfigError: sops is too old, its version cannot be told, or it cannot be run.
+            SopsError: sops did not answer in time.
+        """
+        if not store.exists():
+            raise StoreMissingError(f"the store {store} does not exist")
+        self._check_version(store)
 
     def _check_version(self, store: Path) -> None:
         """Check, once per process for each program, that sops is new enough (decision 14).
