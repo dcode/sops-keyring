@@ -10,7 +10,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
@@ -112,6 +113,35 @@ class Sops(Protocol):
         ...
 
 
+@contextmanager
+def _replacement(store: Path) -> Generator[Path]:
+    """Yield a new file beside the store that replaces the store if the block succeeds.
+
+    The file is named `.<store name>.<random><store extension>` (sops picks the format from
+    the extension), is readable by its owner only until written otherwise, is flushed to disk
+    before one rename puts it in place, and is removed whatever happens. A reader therefore
+    sees the old store or the new one, never a partial file.
+
+    Args:
+        store: The absolute path of the store, whose directory must exist.
+
+    Raises:
+        OSError: The file cannot be made, flushed or renamed.
+    """
+    descriptor, name = tempfile.mkstemp(
+        prefix=f".{store.name}.", suffix=store.suffix, dir=store.parent
+    )
+    os.close(descriptor)
+    path = Path(name)
+    try:
+        yield path
+        with path.open("rb") as written:
+            os.fsync(written.fileno())
+        path.replace(store)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 class SubprocessSops:
     """Runs the sops program.
 
@@ -191,13 +221,7 @@ class SubprocessSops:
         if not store.exists():
             raise StoreMissingError(f"the store {store} does not exist")
         self._check_version(store)
-        # sops picks the format from the extension, so the copy keeps the store's.
-        descriptor, name = tempfile.mkstemp(
-            prefix=f".{store.name}.", suffix=store.suffix, dir=store.parent
-        )
-        os.close(descriptor)
-        copy = Path(name)
-        try:
+        with _replacement(store) as copy:
             try:
                 shutil.copyfile(store, copy)
                 shutil.copymode(store, copy)
@@ -205,11 +229,6 @@ class SubprocessSops:
                 raise SopsError(f"cannot copy the store {store}: {error.strerror}") from None
             index = "".join(f'["{key}"]' for key in keys)
             self._run(store, *command, str(copy), index, stdin=stdin, action="change")
-            with copy.open("rb") as written:
-                os.fsync(written.fileno())
-            copy.replace(store)
-        finally:
-            copy.unlink(missing_ok=True)
 
     def _check_version(self, store: Path) -> None:
         """Check, once per process for each program, that sops is new enough (decision 14).
