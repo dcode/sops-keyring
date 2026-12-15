@@ -57,8 +57,14 @@ def parse_number(text: str | float) -> float:
     return number if math.isfinite(number) else math.nan
 
 
+MARKER = "%%"
+"""What a stored name starts with when it is escaped (decision 17)."""
+
+UNADDRESSABLE = re.compile(r"[\[\x00-\x1f\x7f]")
+"""The characters sops cannot address or keep in a name, so a name holding one is escaped."""
+
 ESCAPED = re.compile(r"[%\[\x00-\x1f\x7f]")
-"""The characters a stored name holds as `%XX` (decision 17)."""
+"""The characters an escaped name holds as `%XX` (decision 17)."""
 
 ESCAPE = re.compile(r"%(25|5B|[01][0-9A-F]|7F)")
 """An escape `stored_name` writes, with the character's hex code as its group."""
@@ -68,34 +74,45 @@ def stored_name(name: str) -> str:
     """Return a service name or username as the store holds it (decision 17).
 
     sops cannot address a key containing `[`, and its YAML output loses some keys made of
-    control characters (one that starts with a tab and holds a newline becomes `null`). So
-    the store writes `[` and each ASCII control character as `%` and two uppercase hex
-    digits, and `%` as `%25` so that the escape can be told from the text. Nothing else
-    changes, so ordinary names read the same in the store.
+    control characters (one that starts with a tab and holds a newline becomes `null`). So a
+    name holding `[` or an ASCII control character is stored escaped: `%%`, then the name
+    with each `%`, `[` and control character written as `%` and two uppercase hex digits. A
+    name that starts with `%%` is escaped too, so that it cannot be taken for an escaped one.
+    Every other name, `%` and all, is stored exactly as given.
 
     Args:
         name: The service name or username a caller gave.
 
     Returns:
-        The name with each of `%`, `[`, U+0000 to U+001F and U+007F written as `%XX`.
+        The name as the store holds it.
     """
-    return ESCAPED.sub(lambda found: f"%{ord(found.group()):02X}", name)
+    if not name.startswith(MARKER) and UNADDRESSABLE.search(name) is None:
+        return name
+    return MARKER + ESCAPED.sub(lambda found: f"%{ord(found.group()):02X}", name)
 
 
 def given_name(stored: str) -> str:
     """Return the name a caller gave for a service name or username the store holds.
 
-    Undoes `stored_name`. Only the escapes it writes (`%25`, `%5B`, and `%` with two
-    uppercase hex digits for a control character) are decoded, in one pass; any other `%`,
-    such as one written by hand, stays as it is (decision 17).
+    Undoes `stored_name`: a stored name that starts with `%%` loses it and has its escapes
+    decoded; any other stored name is the name itself (decision 17).
 
     Args:
         stored: The name as the store holds it.
 
     Returns:
-        The name with each escape replaced by its character.
+        The name a caller gives to reach the entry.
+
+    Raises:
+        ValueError: `stored` starts with `%%` but is not what `stored_name` writes for any
+            name, as when a person wrote it by hand; no name a caller gives can reach it.
     """
-    return ESCAPE.sub(lambda found: chr(int(found.group(1), 16)), stored)
+    if not stored.startswith(MARKER):
+        return stored
+    name = ESCAPE.sub(lambda found: chr(int(found.group(1), 16)), stored.removeprefix(MARKER))
+    if stored_name(name) != stored:
+        raise ValueError(f"the stored name {stored!r} starts with {MARKER!r} but is not escaped")
+    return name
 
 
 def password_of(entries: dict[str, object], stored: str, service: str, store: Path) -> str:
@@ -283,7 +300,8 @@ class SopsKeyring(KeyringBackend):
         Raises:
             ConfigError: The store's extension is not one sops reads as YAML or JSON, or the
                 timeout is not a positive number.
-            StoreFormatError: The service is not a map, or the password is not a string.
+            StoreFormatError: The service is not a map, the password is not a string, or
+                the username read from the store starts with `%%` but is not escaped.
             LockedError: None of the store's keys is available (a `KeyringLocked`).
             IntegrityError: The store failed sops's integrity check.
             SopsError: sops failed for another reason, or did not finish in time.
@@ -297,7 +315,15 @@ class SopsKeyring(KeyringBackend):
             return None
         # dict keeps the order sops decrypted the store in, which is the file's order.
         stored = next(iter(entries))
-        return SimpleCredential(given_name(stored), password_of(entries, stored, service, store))
+        try:
+            username = given_name(stored)
+        except ValueError:
+            raise StoreFormatError(
+                f"the username {stored!r} of service {service!r} in the store {store} starts "
+                f"with {MARKER!r}, which marks an escaped name, but is not one, so no name "
+                "given to keyring can reach it; rename it in the store"
+            ) from None
+        return SimpleCredential(username, password_of(entries, stored, service, store))
 
     def _usernames(self, store: Path, service: str) -> dict[str, object] | None:
         """Decrypt the store and return the usernames it holds for a service.

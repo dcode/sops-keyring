@@ -156,7 +156,7 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   (`set_value`, #5); unset one key path, succeeding if it is already gone (`unset_value`,
   #7); and create a new store from a document on stdin (`create`, #6). Tests substitute an
   in-process fake; production uses the subprocess adapter. The key path the backend passes
-  is already encoded (decision 17); the adapter refuses a key containing `[` rather than let
+  is already escaped (decision 17); the adapter refuses a key containing `[` rather than let
   sops address a different path.
 - **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
   the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
@@ -260,7 +260,7 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    ciphertext of every value it does not touch. **Limit found by the spike:** sops's key
    path parser splits on `[` with no escaping, so a service or username containing `[`
    cannot be addressed (exit 7), and a name such as `x"]["y` would address a different
-   path. Decision 17 handles such names by encoding them in the store. As built in #5: the
+   path. Decision 17 handles such names by escaping them in the store. As built in #5: the
    copy is named `.<store name>.<random><store extension>`, is flushed to disk before the
    rename, and is removed in every case. A write does not decrypt the store first, so it
    costs one sops process; the price is that a service a person hand-edited into something
@@ -340,33 +340,45 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     is no `init` command in version 1; the README shows a minimal `.sops.yaml` and the
     recipient-variable alternative, and the "no creation rule" error names the store, says
     where sops searched and suggests both.
-17. **Names in the store are percent-encoded for `%`, `[` and control characters.** sops's
-    key paths cannot address a name containing `[` (decision 8), yet `keyring`'s own
-    conformance suite uses service names and usernames with every punctuation character. So
-    the backend stores each service and username with `[` written as `%5B`, and `%` as `%25`
-    so that the escape can be told from the text, and decodes both on read. Ordinary names
-    (hosts, URLs, email addresses) appear in the store exactly as given, so diffs stay
-    readable (decision 5), and every name `keyring` can pass works. Rejecting such names (the
-    spike's first proposal) was dropped because the backend would not be fully
-    `keyring`-compatible; a list-of-entries layout was rejected because it hides which entry a
-    diff changed. The README tells anyone editing the store by hand that `%` in a stored name
-    is an escape.
-    Encoding on write and decoding on read landed together in #5. A read looks up the
-    encoded form of the name it was given, which finds exactly the names a write stores.
-    **Control characters too (#8).** The conformance suite's whitespace names found that
-    sops (3.13.3, through its YAML library) writes a key that starts with a tab and holds a
-    newline as `null`, so the entry is lost and the store no longer decrypts (exit 25). The
-    ASCII control characters, U+0000 to U+001F and U+007F (tab and newline among them), are
-    therefore encoded as well, each as `%` and two uppercase hex digits (`%09`, `%0A`); with
-    them encoded, every name of 1 to 3 characters drawn from YAML's special characters,
-    spaces and Unicode line separators, and 1,500 random names from the suite's alphabets,
-    round-trip through a YAML store. This also keeps a NUL, which cannot appear in a command
-    line, out of sops's key path. A space and every non-ASCII character are stored as given.
-    **Decoding (#8).** `get_credential` without a username returns a username read from the
-    store, so it decodes the stored name: each `%25`, `%5B` and `%XX` of a control character,
-    in uppercase as the backend writes them, becomes its character, in one pass from left to
-    right. Any other `%` (one written by hand, or a lowercase escape) stays as it is, so a
-    hand-edited name is returned rather than refused.
+17. **Only names sops cannot hold are escaped in the store** (rewritten on 2026-12-15 after
+    the code review; the owner chose "escape only odd names"). sops's key paths cannot
+    address a name containing `[` (decision 8), yet `keyring`'s own conformance suite uses
+    service names and usernames with every punctuation character. And sops (3.13.3, through
+    its YAML library) writes a key that starts with a tab and holds a newline as `null`, so
+    the entry is lost and the store no longer decrypts (exit 25), as the suite's whitespace
+    names found in #8. So a service name or username is stored exactly as given unless it
+    contains `[` or an ASCII control character (U+0000 to U+001F, U+007F), or starts with
+    `%%`. Only those names are stored escaped: `%%`, then the name with each `%`, `[` and
+    control character written as `%` and two uppercase hex digits (`%25`, `%5B`, `%09`,
+    `%0A`), every other character as is. `https://[::1]:8080` is stored as
+    `%%https://%5B::1]:8080`. Escaping a name that starts with `%%` keeps the marker
+    unambiguous. Reading a stored name: one that starts with `%%` loses the marker and has
+    its escapes decoded; any other is the name itself. The two are exact inverses for every
+    name `keyring` can pass, which a test checks for every name of up to four characters
+    drawn from `%`, `[`, a tab and three letters. A read looks up the stored form of the
+    name it was given, so it finds exactly the names a write stores; `get_credential`
+    without a username decodes the username it reads from the store.
+    Ordinary names, including URLs and addresses holding `%` such as `https://h/a%20b` or
+    `bob%40example.com`, appear in the store exactly as given, so a store made by hand reads,
+    changes and deletes as written and diffs stay readable (decision 5). The first scheme
+    escaped every `%` (as `%25`) and decoded only its own escapes, and the review found it
+    broke such stores: `get_password("https://h/a%20b", ...)` missed the hand-written entry,
+    a `set` added a second service `https://h/a%2520b`, and `get_credential` returned a
+    username (`bob%40corp`) that then could not be read or deleted. Rejecting names holding
+    `[` (the spike's first proposal) was dropped because the backend would not be fully
+    `keyring`-compatible; a list-of-entries layout was rejected because it hides which entry
+    a diff changed. Escaped names keep `[`, control characters and NUL (which cannot appear
+    in a command line) out of sops's key path; a space and every non-ASCII character are
+    stored as given. YAML needs a name that starts with `%` quoted; sops quotes the ones it
+    writes, and the README tells anyone editing the store by hand.
+    **Limitation: a hand-written name that starts with `%%` but is not escaped.** No name a
+    caller gives is stored that way (`stored_name` would escape its `%%`), so such an entry
+    cannot be reached through `keyring`: reads, writes and deletes of other names are
+    unaffected and never touch it, and a `set` of the same text stores a separate, escaped
+    entry beside it. Only `get_credential` without a username can meet it, when it is the
+    service's first username; that raises `StoreFormatError` naming the stored username and
+    the service, as a first password that is not a string does (decision 10), rather than
+    return a username that cannot be looked up. The person renames it in the store.
 
 ### Tooling and code style
 

@@ -36,12 +36,17 @@ other name is a configuration error. Every password must be a string.
 keys, so anyone who can read the file (or its git history) sees which services and
 usernames it holds, but not the passwords.
 
-**`%` in a stored name is an escape.** sops cannot address a name containing `[`, and
-loses some names made of control characters, so the backend stores `[` as `%5B`, each
-control character as `%` and two uppercase hex digits (a tab is `%09`, a newline `%0A`), and
-`%` itself as `%25`; nothing else changes. A service named `https://[::1]:8080` appears in
-the store as `https://%5B::1]:8080`. Write names the same way when you edit the store by
-hand.
+**Names that sops cannot hold are escaped.** sops cannot address a name containing `[`,
+and loses some names made of control characters, so a name holding `[` or an ASCII control
+character is stored as `%%` followed by the name with each `%`, `[` and control character
+written as `%` and two uppercase hex digits (a tab is `%09`, a newline `%0A`). A service
+named `https://[::1]:8080` appears in the store as `"%%https://%5B::1]:8080"`. Every other
+name is stored exactly as given, `%` included: `https://example.com/a%20b` and
+`bob%40example.com` read the same in the store as in `keyring`. A name that itself starts
+with `%%` is escaped too, so when you edit the store by hand, start a name with `%%` only
+to write an escaped one, and quote it in YAML. A stored username that starts with `%%` but
+is not escaped this way cannot be reached through `keyring`; `keyring get --mode creds`
+reports it as a store format error.
 
 The store is `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or
 `~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set.

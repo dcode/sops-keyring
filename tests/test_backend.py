@@ -1,3 +1,4 @@
+import itertools
 import os
 import stat
 import string
@@ -253,27 +254,83 @@ def test_set_password_round_trips_any_name(store: Path, name: str) -> None:
     assert keyring.get_password(name, name + "x") is None
 
 
-def test_set_password_escapes_only_percent_open_bracket_and_control_characters_in_the_store(
+def test_set_password_stores_ordinary_names_as_given_and_escapes_only_odd_ones(
     store: Path,
 ) -> None:
     fake = FakeSops({store: {}})
     keyring = SopsKeyring(fake)
 
     keyring.set_password("https://[::1]:8080/a]b", "100%5B", "one")
-    keyring.set_password("example.com", "alice@example.com", "two")
-    keyring.set_password("\tline\none\x00\x1f\x7f", "pä ss \u2028\x85~", "three")
+    keyring.set_password("https://h/a%20b", "bob%40corp", "two")
+    keyring.set_password("\tline\none\x00\x1f\x7f", "pä ss \u2028\x85~ 50%", "three")
+    keyring.set_password("%%", "%%5B", "four")
 
     assert fake.documents[store] == {
-        "https://%5B::1]:8080/a]b": {"100%255B": "one"},
-        "example.com": {"alice@example.com": "two"},
-        "%09line%0Aone%00%1F%7F": {"pä ss \u2028\x85~": "three"},
+        "%%https://%5B::1]:8080/a]b": {"100%5B": "one"},
+        "https://h/a%20b": {"bob%40corp": "two"},
+        "%%%09line%0Aone%00%1F%7F": {"pä ss \u2028\x85~ 50%": "three"},
+        "%%%25%25": {"%%%25%255B": "four"},
     }
 
 
 def test_get_password_decodes_escaped_names_in_the_store(store: Path) -> None:
-    fake = FakeSops({store: {"https://%5B::1]:8080": {"100%25": "s3cret"}}})
+    fake = FakeSops({store: {"%%https://%5B::1]:8080": {"%%100%25 %5B": "s3cret"}}})
 
-    assert SopsKeyring(fake).get_password("https://[::1]:8080", "100%") == "s3cret"
+    assert SopsKeyring(fake).get_password("https://[::1]:8080", "100% [") == "s3cret"
+
+
+@pytest.mark.parametrize(
+    ("service", "username"),
+    [("https://h/a%20b", "alice"), ("s2", "bob%40corp"), ("100%25", "%5B"), ("50%", "%")],
+)
+def test_hand_written_names_holding_percent_are_read_set_and_deleted_as_written(
+    store: Path, service: str, username: str
+) -> None:
+    fake = FakeSops({store: {service: {username: "old"}}})
+    keyring = SopsKeyring(fake)
+
+    assert keyring.get_password(service, username) == "old"
+    keyring.set_password(service, username, "new")
+    assert fake.documents[store] == {service: {username: "new"}}
+    keyring.delete_password(service, username)
+    assert fake.documents[store] == {}
+
+
+def test_a_hand_written_username_from_get_credential_can_be_looked_up_and_deleted(
+    store: Path,
+) -> None:
+    fake = FakeSops({store: {"s2": {"bob%40corp": "s3cret"}}})
+    keyring = SopsKeyring(fake)
+
+    credential = keyring.get_credential("s2", None)
+
+    assert credential is not None
+    assert credential.username == "bob%40corp"
+    assert keyring.get_password("s2", credential.username) == "s3cret"
+    keyring.delete_password("s2", credential.username)
+    assert fake.documents[store] == {}
+
+
+NAME_ALPHABET = "%[a5B\t"
+"""Characters whose mixes reach every case of the name codec: the marker, escapes and text."""
+
+
+@pytest.mark.filterwarnings("ignore:Empty username:DeprecationWarning")
+def test_every_short_name_round_trips_as_service_and_username(store: Path) -> None:
+    names = [
+        "".join(letters)
+        for length in range(5)
+        for letters in itertools.product(NAME_ALPHABET, repeat=length)
+    ]
+    keyring = SopsKeyring(FakeSops())
+
+    for name in names:
+        keyring.set_password(name, name, f"password of {name!r}")
+
+    for name in names:
+        credential = keyring.get_credential(name, None)
+        assert credential is not None
+        assert (credential.username, credential.password) == (name, f"password of {name!r}")
 
 
 def test_concurrent_writers_all_land(store: Path) -> None:
@@ -333,7 +390,7 @@ def test_set_password_creates_a_missing_store_and_its_directory(
     keyring.set_password("https://[::1]:8080", "100%", "hunter2")
 
     assert keyring.get_password("https://[::1]:8080", "100%") == "hunter2"
-    assert fake.documents == {store: {"https://%5B::1]:8080": {"100%25": "hunter2"}}}
+    assert fake.documents == {store: {"%%https://%5B::1]:8080": {"100%": "hunter2"}}}
     assert store.parent.is_dir()
 
 
@@ -765,19 +822,20 @@ def test_get_credential_returns_none_when_the_store_does_not_exist(
 @pytest.mark.parametrize(
     ("stored", "username"),
     [
-        ("100%25", "100%"),
-        ("%5B::1]", "[::1]"),
-        ("%255B", "%5B"),
-        ("%25%5B%09%0A%00%1F%7F", "%[\t\n\x00\x1f\x7f"),
+        ("%%100%25 %5B", "100% ["),
+        ("%%%5B::1]", "[::1]"),
+        ("%%%25%255B", "%%5B"),
+        ("%%%25%5B%09%0A%00%1F%7F", "%[\t\n\x00\x1f\x7f"),
         ("alice@example.com", "alice@example.com"),
-        # Only the escapes the backend writes are decoded; a hand-written `%` stays.
-        ("50% off %5b %41 %2", "50% off %5b %41 %2"),
+        # A name that does not start with the marker is used as written, `%` and all.
+        ("50% off %5b %41 %2 %25", "50% off %5b %41 %2 %25"),
+        ("bob%40corp", "bob%40corp"),
     ],
 )
 def test_get_credential_without_a_username_decodes_the_stored_username(
     store: Path, stored: str, username: str
 ) -> None:
-    fake = FakeSops({store: {"https://%5B::1]:8080": {stored: "s3cret"}}})
+    fake = FakeSops({store: {"%%https://%5B::1]:8080": {stored: "s3cret"}}})
 
     credential = SopsKeyring(fake).get_credential("https://[::1]:8080", None)
 
@@ -797,17 +855,17 @@ def test_get_credential_returns_what_set_password_stored(store: Path, username: 
 
 
 @pytest.mark.parametrize("value", [1234, None, ["hunter2"], {"hunter2": "x"}])
-@pytest.mark.parametrize("username", ["100%", None])
+@pytest.mark.parametrize("username", ["100% [", None])
 def test_get_credential_rejects_a_value_that_is_not_a_string(
     store: Path, value: object, username: str | None
 ) -> None:
-    fake = FakeSops({store: {"example.com": {"100%25": value, "bob": "s3cret"}}})
+    fake = FakeSops({store: {"example.com": {"%%100%25 %5B": value, "bob": "s3cret"}}})
 
     with pytest.raises(StoreFormatError) as raised:
         SopsKeyring(fake).get_credential("example.com", username)
 
     message = str(raised.value)
-    assert "service 'example.com', username '100%'" in message
+    assert "service 'example.com', username '100% ['" in message
     assert "hunter2" not in message
     assert "1234" not in message
 
@@ -822,3 +880,32 @@ def test_get_credential_rejects_a_service_that_is_not_a_map(
         SopsKeyring(fake).get_credential("example.com", username)
 
     assert "hunter2" not in str(raised.value)
+
+
+@pytest.mark.parametrize("stored", ["%%", "%%alice", "%%%41", "%%%5b", "%%%2", "%%a%25b"])
+def test_get_credential_rejects_a_marked_username_that_is_not_an_encoding(
+    store: Path, stored: str
+) -> None:
+    fake = FakeSops({store: {"example.com": {stored: "hunter2", "bob": "two"}}})
+
+    with pytest.raises(StoreFormatError) as raised:
+        SopsKeyring(fake).get_credential("example.com", None)
+
+    message = str(raised.value)
+    assert f"username {stored!r} of service 'example.com'" in message
+    assert "starts with '%%'" in message
+    assert "hunter2" not in message
+
+
+def test_a_marked_name_that_is_not_an_encoding_hides_no_other_entry(store: Path) -> None:
+    fake = FakeSops({store: {"%%alice": {"%%bob": "one"}, "alice": {"bob": "two"}}})
+    keyring = SopsKeyring(fake)
+
+    assert keyring.get_password("alice", "bob") == "two"
+    assert keyring.get_password("%%alice", "%%bob") is None
+    keyring.set_password("%%alice", "%%bob", "three")
+    assert fake.documents[store] == {
+        "%%alice": {"%%bob": "one"},
+        "alice": {"bob": "two"},
+        "%%%25%25alice": {"%%%25%25bob": "three"},
+    }

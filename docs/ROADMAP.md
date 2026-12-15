@@ -69,6 +69,11 @@ Last updated: 2026-12-15.
       fake and over the real sops with a throwaway age key (skipped without sops or age). It
       found that sops's YAML output loses a name that starts with a tab and holds a newline,
       so names now also encode the ASCII control characters as `%XX` (decision 17)
+- [x] Code review fixes (standards and spec review of #3-#8 against the spec, #2): names
+      are escaped only when sops cannot hold them (`[`, a control character, or a leading
+      `%%`), so a store made by hand with `%` in its names (`https://h/a%20b`,
+      `bob%40example.com`) reads, changes, deletes and round-trips through
+      `get_credential` as written (decision 17 rewritten)
 
 ## Confirm against the real thing
 

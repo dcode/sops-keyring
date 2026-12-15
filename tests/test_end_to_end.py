@@ -186,7 +186,7 @@ def test_keyring_get_without_a_username_prints_the_first_entry_in_file_order(
 ) -> None:
     store = make_store(
         store_dir / "secrets.sops.yaml",
-        {"https://%5B::1]": {"%5Bcarol] 100%25": "first", "alice": "second"}},
+        {"%%https://%5B::1]": {"%%%5Bcarol] 100%25": "first", "alice": "second"}},
     )
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
     monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
@@ -196,6 +196,33 @@ def test_keyring_get_without_a_username_prints_the_first_entry_in_file_order(
 
     assert (found.returncode, found.stdout, found.stderr) == (0, "[carol] 100%\nfirst\n", "")
     assert (missing.returncode, missing.stdout) == (1, "")
+
+
+@requires_sops
+def test_keyring_reads_changes_and_deletes_names_holding_percent_as_written_by_hand(
+    store_dir: Path, make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(
+        store_dir / "secrets.sops.yaml",
+        {"https://h/a%20b": {"alice": "one"}, "s2": {"bob%40corp": "two"}},
+    )
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", BACKEND)
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(store))
+
+    found = run_keyring("get", "https://h/a%20b", "alice")
+    credential = run_keyring("get", "--mode", "creds", "s2")
+    changed = run_keyring("set", "https://h/a%20b", "alice", stdin="three\n")
+    deleted = run_keyring("del", "s2", "bob%40corp")
+
+    assert (found.returncode, found.stdout) == (0, "one\n")
+    assert (credential.returncode, credential.stdout) == (0, "bob%40corp\ntwo\n")
+    assert [(result.returncode, result.stderr) for result in (changed, deleted)] == [(0, "")] * 2
+    assert run_keyring("get", "https://h/a%20b", "alice").stdout == "three\n"
+    assert run_keyring("get", "s2", "bob%40corp").returncode == 1
+    text = store.read_text()
+    assert "https://h/a%20b:" in text
+    assert "%25" not in text
+    assert "s2:" not in text
 
 
 @requires_sops
