@@ -18,6 +18,8 @@ Last updated: 2026-12-15.
       CI on Linux and macOS, tag releases, Dependabot
 - [x] Agent skill config in `docs/agents/`: GitHub issues on `dcode/sops-keyring` as the
       tracker (with `gh api` equivalents for cloud sessions), triage labels, domain docs
+- [x] Design interview; spec in DESIGN.md and published as
+      [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2)
 
 ## Confirm against the real thing
 
@@ -31,20 +33,19 @@ environment. Give the exact command to run, and tick each one when it is checked
 Rough order. Each item is one pull request or one focused commit. The design and every
 decision referred to here are in [DESIGN.md](DESIGN.md).
 
-1. Publish the spec as a GitHub issue labeled `ready-for-agent`.
-2. Spike: probe the `sops` CLI with an age key for what decisions 7, 8 and 14 rely on:
+1. Spike: probe the `sops` CLI with an age key for what decisions 7, 8 and 14 rely on:
    `encrypt` from stdin with `--filename-override` (does `.sops.yaml` apply?),
    `set --value-stdin` (atomic write? creates a missing service?), `unset --idempotent`, and
    the exit codes for missing file, wrong key, tampered MAC and no creation rule. Set the
    minimum sops version. Script under `scripts/`, commit prefix `spike:`, findings into
    DESIGN.md "Further Notes".
-3. Errors and the `Sops` protocol with its in-process fake (decision 11, seam 1).
-4. Backend over the fake: get, set, delete, `get_credential`, path and priority resolution,
+2. Errors and the `Sops` protocol with its in-process fake (decision 11, seam 1).
+3. Backend over the fake: get, set, delete, `get_credential`, path and priority resolution,
    write locking; `keyring.testing.backend.BackendBasicTests` passing; `keyring.backends`
    entry point.
-5. Subprocess adapter for the real `sops`, version check, exit-code mapping; adapter tests
+4. Subprocess adapter for the real `sops`, version check, exit-code mapping; adapter tests
    with a throwaway age key (seam 2); CI installs `sops` and `age` on Linux and macOS.
-6. README: selecting the backend, `.sops.yaml` setup, environment variables, the
+5. README: selecting the backend, `.sops.yaml` setup, environment variables, the
    plaintext-names tradeoff.
 
 ## Later
