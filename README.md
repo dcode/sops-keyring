@@ -4,9 +4,10 @@ A `keyring` backend that keeps passwords in one [sops](https://github.com/getsop
 file, the **store**. Any key source sops supports (age, PGP, AWS KMS, GCP KMS, Azure Key Vault,
 HashiCorp Vault) protects it; the backend runs the `sops` program and never handles keys itself.
 
-**Status:** reading works (`keyring get`, `keyring.get_password`). Storing and deleting
-passwords are not supported yet, so for now make the store by hand with `sops`, as below.
-Linux and macOS only.
+**Status:** reading and storing work (`keyring get`, `keyring set`,
+`keyring.get_password`, `keyring.set_password`) in a store that exists. Creating the store
+on the first write and deleting passwords are not supported yet, so for now make the store
+by hand with `sops`, as below. Linux and macOS only.
 
 ## Requirements
 
@@ -34,6 +35,11 @@ other name is a configuration error. Every password must be a string.
 **Service names and usernames are visible in the store.** sops encrypts values, not map
 keys, so anyone who can read the file (or its git history) sees which services and
 usernames it holds, but not the passwords.
+
+**`%` in a stored name is an escape.** sops cannot address a name containing `[`, so the
+backend stores `[` as `%5B`, and `%` itself as `%25`; nothing else changes. A service named
+`https://[::1]:8080` appears in the store as `https://%5B::1]:8080`. Write names the same
+way when you edit the store by hand.
 
 The store is `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or
 `~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set. Make it with
@@ -71,11 +77,23 @@ or for every program, in `keyringrc.cfg` (`keyring diagnose` prints where that f
 default-keyring = sops_keyring.backend.SopsKeyring
 ```
 
-Then any tool built on `keyring` reads from the store:
+Then any tool built on `keyring` reads from and writes to the store:
+
+```bash
+keyring set example.com alice
+```
 
 ```bash
 keyring get example.com alice
 ```
+
+`keyring set` adds a service or username, or replaces a password, and leaves every other
+entry (and its ciphertext) as it was. The password reaches sops on stdin, never on a
+command line. Each write runs `sops set` on an encrypted copy beside the store and renames
+it over the store, so a reader never sees a half-written file; while it runs, it holds a
+lock on `<store>.lock` (for example `secrets.sops.yaml.lock`), so programs writing at once
+take turns and none of their changes is lost. The lock file stays beside the store: add it
+to `.gitignore` if the store lives in a repository.
 
 `keyring get` prints nothing (and exits 1) when the store has no such service or username.
 `keyring --list-backends` lists the backend as `sops_keyring.backend.SopsKeyring` with its
@@ -107,6 +125,8 @@ error, so code written for any backend handles it:
 
 - No key can decrypt the store: `LockedError`, a `keyring.errors.KeyringLocked`.
 - The store fails sops's integrity check (tampered or corrupted): `IntegrityError`.
+- A password could not be stored, including when the store does not exist yet:
+  `WriteError`, a `keyring.errors.PasswordSetError`, whose message gives sops's reason.
 - A bad setting, a `sops` older than 3.11.0, or a store whose layout is wrong:
   `ConfigError` or `StoreFormatError`.
 

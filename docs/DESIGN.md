@@ -152,9 +152,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   rules: the layout, path resolution, validation of values, write locking and the mapping
   onto `keyring`'s errors. It talks to sops only through the seam below.
 - **The seam: a `Sops` protocol.** Four operations on a store path: decrypt the whole
-  document; set one value at a key path, with the value on stdin; unset one key path,
-  succeeding if it is already gone; and create a new store from a document on stdin. Tests
-  substitute an in-process fake; production uses the subprocess adapter.
+  document (`decrypt`, #4); set one value at a key path, with the value on stdin
+  (`set_value`, #5); unset one key path, succeeding if it is already gone; and create a new
+  store from a document on stdin. Tests substitute an in-process fake; production uses the
+  subprocess adapter. The key path the backend passes is already encoded (decision 17); the
+  adapter refuses a key containing `[` rather than let sops address a different path.
 - **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
   the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
   onto the package's errors, as measured by the spike (#3) on sops 3.13.3: 100 from
@@ -237,10 +239,20 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    ciphertext of every value it does not touch. **Limit found by the spike:** sops's key
    path parser splits on `[` with no escaping, so a service or username containing `[`
    cannot be addressed (exit 7), and a name such as `x"]["y` would address a different
-   path. Decision 17 handles such names by encoding them in the store.
+   path. Decision 17 handles such names by encoding them in the store. As built in #5: the
+   copy is named `.<store name>.<random><store extension>`, is flushed to disk before the
+   rename, and is removed in every case. A write does not decrypt the store first, so it
+   costs one sops process; the price is that a service a person hand-edited into something
+   other than a map is replaced by a map holding the new entry, as `sops set` does, where a
+   read would have reported it (decision 4).
 9. **Write locking.** Every write holds an exclusive `fcntl.flock` on a lock file beside the
    store for its whole read-change-write, including the existence check before a delete.
-   Reads do not lock. POSIX only, which matches decision 13.
+   Reads do not lock. POSIX only, which matches decision 13. The lock file is
+   `<store name>.lock` (for example `secrets.sops.yaml.lock`), created with mode 0600 and
+   never removed, since removing it would let a waiting writer and a new one lock different
+   files. It is empty; the README says to keep it out of git. A store whose directory does
+   not exist is reported as a missing store. The lock waits as long as the other writer
+   takes, which is bounded by that writer's sops timeout (decision 15).
 10. **`get_credential`.** With a username, it returns that entry or nothing. Without one, it
     returns the service's entry when there is exactly one, and the first in file order when
     there are several, matching the OS keychain backends.
@@ -254,7 +266,12 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     sops not found, invalid priority) raise `UnavailableError`, a configuration error that
     is also a `RuntimeError`, which is what `keyring` needs to skip the backend. A store
     without the layout of decision 4 raises `StoreFormatError` (a `KeyringError`). No
-    message contains a value from the store.
+    message contains a value from the store. A write that fails in sops (keys unavailable,
+    integrity, anything else) or finds no store raises `WriteError` (a `PasswordSetError`)
+    whose message names the service, the username and sops's reason, with sops's error as
+    its `__cause__`, so a caller of `set_password` needs to catch only `PasswordSetError`.
+    Configuration errors, including a sops that is too old, are not wrapped: they are not a
+    failure of this write but of the setup, and stay `ConfigError` (settled in #5).
 12. **No cache.** Every call runs sops, so a store changed by `git pull` or another process is
     seen immediately and decrypted values do not linger. The cost is one sops process per
     call; a cache can come later if that proves too slow.
@@ -293,7 +310,10 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     proposal) was dropped because the backend would not be fully `keyring`-compatible; a
     list-of-entries layout was rejected because it hides which entry a diff changed. The
     README tells anyone editing the store by hand that `%` in a stored name is an escape.
-    Encoding on write and decoding on read land together in ticket #5.
+    Encoding on write and decoding on read landed together in #5. A read looks up the
+    encoded form of the name it was given, which finds exactly the names a write stores;
+    a decoding function arrives with the first operation that lists names
+    (`get_credential` without a username, #8).
 
 ### Tooling and code style
 

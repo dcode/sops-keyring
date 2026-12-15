@@ -8,9 +8,9 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** reading works end to end (#4): select the backend and `keyring get` returns a
-  password from a store made by hand with `sops`. Writing (`keyring set`) is not supported
-  yet and raises `PasswordSetError`.
+- **State:** reading (#4) and setting (#5) work end to end in a store made by hand with
+  `sops`: `keyring get` and `keyring set`. Setting into a missing store raises
+  `PasswordSetError` until #6; deleting is not supported yet (#7).
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -35,6 +35,13 @@ Last updated: 2026-12-15.
       protocol (`decrypt` only) with an in-process fake in `tests/fakes.py`, the subprocess
       adapter in `sops_keyring.sops` with the spike's exit codes, and CI that installs sops
       3.13.3 and age 1.4.0 (checksum-pinned) on Linux and both from Homebrew on macOS
+- [x] [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing
+      store: `set_password` and `Sops.set_value`, which runs `sops set --value-stdin` on a
+      copy renamed over the store (decision 8), under an `fcntl` lock on `<store>.lock`
+      (decision 9); names percent-encoded for `%` and `[` on write and read (decision 17);
+      write failures are `PasswordSetError` (decision 11); the sops version (3.11.0 or
+      newer) is checked once per process (decision 14). Concurrent `keyring set` processes
+      against the real sops all land
 
 ## Confirm against the real thing
 
@@ -52,16 +59,14 @@ environment. Give the exact command to run, and tick each one when it is checked
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Item 1 can start now: #3 and #4, which it waited on, are done.
+Items 1 and 2 can start now: #3 and #5, which they waited on, are done.
 
-1. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
-   Blocked by: #3, #4. In progress: the sops version check (decision 14) is done; every
-   sops call now refuses a sops older than 3.11.0, once per process.
-2. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
+1. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
    Blocked by: #3, #5.
-3. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
-4. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
-   `keyring`'s conformance suite. Blocked by: #4, #6, #7.
+2. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
+3. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+   `keyring`'s conformance suite. Blocked by: #4, #6, #7. It adds the function that decodes
+   stored names (decision 17), needed when `get_credential` lists a service's usernames.
 
 ## Later
 

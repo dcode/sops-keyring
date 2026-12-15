@@ -3,9 +3,12 @@
 Select it with `PYTHON_KEYRING_BACKEND=sops_keyring.backend.SopsKeyring`.
 """
 
+import fcntl
 import math
 import os
 import shutil
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import override
 
@@ -14,6 +17,7 @@ from keyring.compat import properties
 
 from sops_keyring.errors import (
     ConfigError,
+    SopsKeyringError,
     StoreFormatError,
     StoreMissingError,
     UnavailableError,
@@ -50,6 +54,22 @@ def parse_number(text: str | float) -> float:
     return number if math.isfinite(number) else math.nan
 
 
+def stored_name(name: str) -> str:
+    """Return a service name or username as the store holds it (decision 17).
+
+    sops cannot address a key containing `[`, so the store writes `[` as `%5B`, and `%` as
+    `%25` so that the escape can be told from the text. Nothing else changes, so ordinary
+    names read the same in the store.
+
+    Args:
+        name: The service name or username a caller gave.
+
+    Returns:
+        The name with `%` replaced by `%25`, then `[` by `%5B`.
+    """
+    return name.replace("%", "%25").replace("[", "%5B")
+
+
 def default_store() -> Path:
     """Return the store's default path, following the XDG base directory spec.
 
@@ -61,6 +81,36 @@ def default_store() -> Path:
     # The spec says to ignore a relative value, as well as an empty one.
     base = Path(config_home) if os.path.isabs(config_home) else Path.home() / ".config"
     return base / "sops-keyring" / "secrets.sops.yaml"
+
+
+@contextmanager
+def write_lock(store: Path) -> Generator[None]:
+    """Hold an exclusive lock on the store's lock file, `<store>.lock` beside it.
+
+    Every write holds it for its whole read-change-write, so concurrent writers in any
+    process take turns instead of losing each other's changes. The lock file stays behind:
+    removing it would let two writers lock different files.
+
+    Args:
+        store: The absolute path of the store.
+
+    Raises:
+        StoreMissingError: The store's directory does not exist.
+        WriteError: The lock file cannot be opened.
+    """
+    lock = store.with_name(f"{store.name}.lock")
+    try:
+        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except FileNotFoundError:
+        raise StoreMissingError(f"the store {store} does not exist") from None
+    except OSError as error:
+        raise WriteError(f"cannot open the lock file {lock}: {error.strerror}") from None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        # Closing the file releases the lock.
+        os.close(descriptor)
 
 
 class SopsKeyring(KeyringBackend):
@@ -138,16 +188,17 @@ class SopsKeyring(KeyringBackend):
             document = self._sops().decrypt(store)
         except StoreMissingError:
             return None
-        if service not in document:
+        # Looking up the stored form of each name decodes the store's names (decision 17).
+        if stored_name(service) not in document:
             return None
-        entries = document[service]
+        entries = document[stored_name(service)]
         if not isinstance(entries, dict):
             raise StoreFormatError(
                 f"service {service!r} in the store {store} is not a map of usernames to passwords"
             )
-        if username not in entries:
+        if stored_name(username) not in entries:
             return None
-        password = entries[username]
+        password = entries[stored_name(username)]
         if not isinstance(password, str):
             raise StoreFormatError(
                 f"the password for service {service!r}, username {username!r} in the store "
@@ -187,9 +238,31 @@ class SopsKeyring(KeyringBackend):
 
     @override
     def set_password(self, service: str, username: str, password: str) -> None:
-        """Not supported yet.
+        """Store `password` for `username` under `service`, replacing any password there.
+
+        Args:
+            service: The service name.
+            username: The username.
+            password: The password.
 
         Raises:
-            WriteError: Always.
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, the
+                timeout is not a positive number, or sops cannot be run or is too old.
+            WriteError: The store does not exist yet, or sops could not change it (a
+                `PasswordSetError`). The error sops raised, if any, is its `__cause__`.
         """
-        raise WriteError("sops-keyring cannot store passwords yet")
+        store = self._store()
+        runner = self._sops()
+        entry = f"service {service!r}, username {username!r}"
+        try:
+            with write_lock(store):
+                runner.set_value(store, (stored_name(service), stored_name(username)), password)
+        except StoreMissingError:
+            raise WriteError(
+                f"cannot store the password for {entry}: the store {store} does not exist, "
+                "and sops-keyring cannot create one yet; make it with sops first"
+            ) from None
+        except ConfigError, WriteError:
+            raise
+        except SopsKeyringError as error:
+            raise WriteError(f"cannot store the password for {entry}: {error}") from error

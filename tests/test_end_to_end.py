@@ -13,17 +13,33 @@ BACKEND = "sops_keyring.backend.SopsKeyring"
 
 
 def run_keyring(
-    *arguments: str, env: dict[str, str] | None = None
+    *arguments: str, env: dict[str, str] | None = None, stdin: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run the `keyring` command in a fresh interpreter, as a user would."""
     return subprocess.run(  # noqa: S603 - fixed argument list, the test's own interpreter
         [sys.executable, "-m", "keyring", *arguments],
+        input=stdin,
         capture_output=True,
         text=True,
         env=env if env is not None else dict(os.environ),
         check=False,
         timeout=60,
     )
+
+
+def start_keyring(*arguments: str, stdin: str) -> subprocess.Popen[str]:
+    """Start the `keyring` command in a fresh interpreter, give it `stdin`, and not wait."""
+    process = subprocess.Popen(  # noqa: S603 - fixed argument list, the test's own interpreter
+        [sys.executable, "-m", "keyring", *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdin is not None
+    process.stdin.write(stdin)
+    process.stdin.close()
+    return process
 
 
 @pytest.fixture
@@ -56,6 +72,58 @@ def test_keyring_get_prints_nothing_for_a_missing_entry(
     result = run_keyring("get", service, username)
 
     assert (result.returncode, result.stdout) == (1, "")
+
+
+@requires_sops
+@pytest.mark.parametrize(
+    ("service", "username"),
+    [("example.com", "alice"), ("example.com", "bob"), ("https://[::1]:8080", "100%")],
+)
+def test_keyring_set_stores_a_password_keyring_get_returns(
+    selected: Path, service: str, username: str
+) -> None:
+    result = run_keyring("set", service, username, stdin="nëw pass word\n")
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert run_keyring("get", service, username).stdout == "nëw pass word\n"
+    assert run_keyring("get", "example.com", "alice").returncode == 0
+
+
+@requires_sops
+def test_keyring_set_from_programs_writing_at_once_all_land(selected: Path) -> None:
+    usernames = [f"user{number}" for number in range(4)]
+
+    writers = [
+        start_keyring("set", "example.org", username, stdin=f"{username} password\n")
+        for username in usernames
+    ]
+    outputs = [writer.communicate(timeout=60) for writer in writers]
+
+    assert [writer.returncode for writer in writers] == [0] * len(usernames), outputs
+    for username in usernames:
+        assert run_keyring("get", "example.org", username).stdout == f"{username} password\n"
+    assert run_keyring("get", "example.com", "alice").returncode == 0
+    # Nothing is left beside the store but the lock file: no copy, no plaintext.
+    assert sorted(path.name for path in selected.parent.iterdir()) == [
+        ".sops.yaml",
+        selected.name,
+        f"{selected.name}.lock",
+    ]
+
+
+@requires_sops
+def test_keyring_set_into_a_missing_store_fails_and_says_why(
+    selected: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = selected.with_name("missing.sops.yaml")
+    monkeypatch.setenv("KEYRING_PROPERTY_PATH", str(missing))
+
+    result = run_keyring("set", "example.com", "alice", stdin="hunter2\n")
+
+    assert result.returncode != 0
+    assert "does not exist" in result.stderr
+    assert "hunter2" not in result.stderr
+    assert not missing.exists()
 
 
 @requires_sops

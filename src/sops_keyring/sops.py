@@ -5,8 +5,12 @@ program; tests substitute an in-process fake.
 """
 
 import json
+import os
 import re
+import shutil
 import subprocess
+import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -67,6 +71,26 @@ class Sops(Protocol):
         """
         ...
 
+    def set_value(self, store: Path, keys: Sequence[str], value: str) -> None:
+        """Set the string at a key path in the store, adding any missing maps on the way.
+
+        The value reaches sops on stdin, never on its command line.
+
+        Args:
+            store: The absolute path of the store, which must exist.
+            keys: The key path, outermost first, such as `[service, username]`. No key may
+                contain `[`: sops cannot address it.
+            value: The string to store.
+
+        Raises:
+            ConfigError: The sops program cannot be run, or is older than 3.11.0.
+            StoreMissingError: The store does not exist.
+            LockedError: None of the store's keys is available.
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: sops failed for another reason; the store is unchanged.
+        """
+        ...
+
 
 class SubprocessSops:
     """Runs the sops program.
@@ -96,6 +120,51 @@ class SubprocessSops:
         self._check_version(store)
         # JSON output whatever the store's format, so the standard library can parse it.
         return json.loads(self._run(store, "decrypt", "--output-type", "json", str(store)))
+
+    def set_value(self, store: Path, keys: Sequence[str], value: str) -> None:
+        """Set the string at a key path in the store. See `Sops.set_value`.
+
+        `sops set` rewrites a file in place, so it runs on a copy beside the store, which then
+        replaces the store in one rename: a reader sees the old store or the new one, never a
+        partial file, and a failure leaves the store as it was (decision 8). The copy is
+        encrypted like the store, and is removed whatever happens.
+
+        Raises:
+            ValueError: A key contains `[`, which sops would split into a different path.
+        """
+        if any("[" in key for key in keys):
+            raise ValueError("sops cannot address a key containing '['")
+        if not store.exists():
+            raise StoreMissingError(f"the store {store} does not exist")
+        self._check_version(store)
+        # sops picks the format from the extension, so the copy keeps the store's.
+        descriptor, name = tempfile.mkstemp(
+            prefix=f".{store.name}.", suffix=store.suffix, dir=store.parent
+        )
+        os.close(descriptor)
+        copy = Path(name)
+        try:
+            try:
+                shutil.copyfile(store, copy)
+                shutil.copymode(store, copy)
+            except OSError as error:
+                raise SopsError(f"cannot copy the store {store}: {error.strerror}") from None
+            index = "".join(f'["{key}"]' for key in keys)
+            # sops parses stdin as JSON: raw text fails, and bare digits would become a number.
+            self._run(
+                store,
+                "set",
+                "--value-stdin",
+                str(copy),
+                index,
+                stdin=json.dumps(value).encode(),
+                action="change",
+            )
+            with copy.open("rb") as written:
+                os.fsync(written.fileno())
+            copy.replace(store)
+        finally:
+            copy.unlink(missing_ok=True)
 
     def _check_version(self, store: Path) -> None:
         """Check, once per process for each program, that sops is new enough (decision 14).
@@ -127,12 +196,16 @@ class SubprocessSops:
             )
         _checked_programs.add(self._program)
 
-    def _run(self, store: Path, *arguments: str) -> bytes:
+    def _run(
+        self, store: Path, *arguments: str, stdin: bytes | None = None, action: str = "read"
+    ) -> bytes:
         """Run sops on `store` and return what it printed.
 
         Args:
             store: The store the command works on; its directory is sops's working directory.
             *arguments: The arguments after the program name.
+            stdin: What to write to sops's standard input; by default sops inherits it.
+            action: What sops was doing to the store, for the message of a generic failure.
 
         Raises:
             ConfigError: The program cannot be run.
@@ -140,17 +213,20 @@ class SubprocessSops:
             LockedError: See `LOCKED_EXIT_CODES`.
             IntegrityError: See `INTEGRITY_EXIT_CODES`.
         """
-        result = self._execute(store, *arguments)
+        result = self._execute(store, *arguments, stdin=stdin)
         if result.returncode != 0:
-            raise _error_for(result.returncode, result.stderr, store)
+            raise _error_for(result.returncode, result.stderr, store, action)
         return result.stdout
 
-    def _execute(self, store: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+    def _execute(
+        self, store: Path, *arguments: str, stdin: bytes | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
         """Run sops in the store's directory and return how it ended.
 
         Args:
             store: The store the command works on; its directory is sops's working directory.
             *arguments: The arguments after the program name.
+            stdin: What to write to sops's standard input; by default sops inherits it.
 
         Raises:
             ConfigError: The program cannot be run.
@@ -159,6 +235,7 @@ class SubprocessSops:
         try:
             result = subprocess.run(  # noqa: S603 - fixed argument list, no shell
                 [self._program, *arguments],
+                input=stdin,
                 cwd=store.parent,
                 capture_output=True,
                 timeout=self._timeout,
@@ -177,7 +254,7 @@ class SubprocessSops:
         return result
 
 
-def _error_for(code: int, stderr: bytes, store: Path) -> SopsKeyringError:
+def _error_for(code: int, stderr: bytes, store: Path, action: str) -> SopsKeyringError:
     """Map a failed sops run onto this package's errors.
 
     sops's own message names files and keys, so it is passed on, except for the exits in
@@ -197,4 +274,4 @@ def _error_for(code: int, stderr: bytes, store: Path) -> SopsKeyringError:
         return IntegrityError(
             f"the store {store} failed sops's integrity check, so none of it was used {said}"
         )
-    return SopsError(f"sops could not read the store {store} {said}")
+    return SopsError(f"sops could not {action} the store {store} {said}")

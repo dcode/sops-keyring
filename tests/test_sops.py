@@ -1,4 +1,8 @@
+import json
+import os
 import re
+import stat
+import string
 from collections.abc import Callable
 from pathlib import Path
 
@@ -230,6 +234,149 @@ def test_decrypt_reports_a_program_that_cannot_run(tmp_path: Path, make_program:
     assert str(program) in str(raised.value)
 
 
+@requires_sops
+@pytest.mark.parametrize("name", ["secrets.sops.yaml", "secrets.yml", "secrets.json"])
+def test_set_value_adds_and_replaces_values(
+    store_dir: Path, make_store: MakeStore, name: str
+) -> None:
+    store = make_store(store_dir / name, {"example.com": {"alice": "old"}})
+    sops = SubprocessSops()
+
+    sops.set_value(store, ("example.com", "alice"), PASSWORD)
+    sops.set_value(store, ("example.com", ""), "")
+    sops.set_value(store, ("new service", "1234"), "1234")
+
+    assert sops.decrypt(store) == {
+        "example.com": {"alice": PASSWORD, "": ""},
+        "new service": {"1234": "1234"},
+    }
+
+
+@requires_sops
+def test_set_value_addresses_names_with_every_character_but_open_bracket(
+    store_dir: Path, make_store: MakeStore
+) -> None:
+    store = make_store(store_dir / "secrets.sops.yaml", {})
+    names = [
+        string.whitespace + string.punctuation.replace("[", ""),
+        'x"]"y',
+        "pä ss",
+        "null",
+        "1",
+        "~",
+    ]
+    sops = SubprocessSops()
+
+    for name in names:
+        sops.set_value(store, (name, name), name)
+
+    assert sops.decrypt(store) == {name: {name: name} for name in names}
+
+
+def test_set_value_sends_the_value_on_stdin_only(tmp_path: Path) -> None:
+    record = tmp_path / "record"
+    program = write_program(
+        tmp_path / "fake-sops",
+        f'printf "%s\\n" "$@" > "{record}.arguments"; cat > "{record}.stdin"',
+    )
+    store = tmp_path / "secrets.yaml"
+    store.touch()
+
+    SubprocessSops(program=str(program)).set_value(store, ("example.com", "alice"), PASSWORD)
+
+    arguments = Path(f"{record}.arguments").read_text().splitlines()
+    assert arguments[:2] == ["set", "--value-stdin"]
+    assert arguments[-1] == '["example.com"]["alice"]'
+    assert all(PASSWORD not in argument for argument in arguments)
+    assert Path(f"{record}.stdin").read_text() == json.dumps(PASSWORD)
+
+
+@requires_sops
+def test_set_value_replaces_the_store_in_one_rename(store_dir: Path, make_store: MakeStore) -> None:
+    store = make_store(store_dir / "secrets.sops.yaml", DOCUMENT)
+    store.chmod(0o640)
+    before = store.read_bytes()
+
+    with store.open("rb") as reader:
+        SubprocessSops().set_value(store, ("example.com", "alice"), "new")
+
+        # A reader that opened the store before the write still sees the whole old store.
+        assert reader.read() == before
+        assert os.fstat(reader.fileno()).st_ino != store.stat().st_ino
+    assert stat.S_IMODE(store.stat().st_mode) == 0o640
+    assert sorted(path.name for path in store_dir.iterdir()) == [".sops.yaml", store.name]
+
+
+@requires_sops
+def test_set_value_keeps_the_ciphertext_of_every_other_value(
+    store_dir: Path, make_store: MakeStore
+) -> None:
+    store = make_store(store_dir / "secrets.json", DOCUMENT)
+    before = json.loads(store.read_text())
+
+    SubprocessSops().set_value(store, ("example.com", "alice"), "new")
+
+    after = json.loads(store.read_text())
+    assert after["example.com"]["alice"] != before["example.com"]["alice"]
+    assert after["example.com"]["bob"] == before["example.com"]["bob"]
+    assert after["example.org"] == before["example.org"]
+
+
+@requires_sops
+def test_set_value_without_the_key_is_locked_and_changes_nothing(
+    tmp_path: Path, store_dir: Path, make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(store_dir / "secrets.sops.yaml", DOCUMENT)
+    before = store.read_bytes()
+    other = tmp_path / "keys" / "other.txt"
+    make_age_key(other)
+    monkeypatch.setenv("SOPS_AGE_KEY_FILE", str(other))
+
+    with pytest.raises(LockedError, match="none of its keys") as raised:
+        SubprocessSops().set_value(store, ("example.com", "alice"), "hunter2")
+
+    assert "hunter2" not in str(raised.value)
+    assert store.read_bytes() == before
+    assert sorted(path.name for path in store_dir.iterdir()) == [".sops.yaml", store.name]
+
+
+def test_set_value_failure_withholds_sops_message_and_leaves_no_copy(tmp_path: Path) -> None:
+    program = write_program(tmp_path / "fake-sops", "echo 'quotes the store' >&2; exit 1")
+    directory = tmp_path / "store"
+    directory.mkdir()
+    store = directory / "secrets.yaml"
+    store.write_text("before\n")
+
+    with pytest.raises(SopsError, match="could not change the store") as raised:
+        SubprocessSops(program=str(program)).set_value(store, ("example.com", "alice"), "new")
+
+    assert "quotes the store" not in str(raised.value)
+    assert store.read_text() == "before\n"
+    assert [path.name for path in directory.iterdir()] == [store.name]
+
+
+@pytest.mark.parametrize("relative", ["missing.yaml", "missing-dir/missing.yaml"])
+def test_set_value_reports_a_missing_store(tmp_path: Path, relative: str) -> None:
+    with pytest.raises(StoreMissingError, match="does not exist"):
+        SubprocessSops(program="/nonexistent/sops").set_value(
+            tmp_path / relative, ("example.com", "alice"), "new"
+        )
+
+
+def test_set_value_reports_a_store_it_cannot_copy(tmp_path: Path) -> None:
+    program = write_program(tmp_path / "fake-sops", "exit 0")
+    directory = tmp_path / "store"
+    directory.mkdir()
+    store = directory / "secrets.yaml"
+    store.mkdir()
+
+    with pytest.raises(SopsError, match="cannot copy the store") as raised:
+        SubprocessSops(program=str(program)).set_value(store, ("example.com", "alice"), "new")
+
+    assert str(store) in str(raised.value)
+    assert [path.name for path in directory.iterdir()] == [store.name]
+
+
 def version_program(path: Path, answer: str) -> Path:
     """Stand in for a sops that answers `--version` with `answer` and decrypts to `{}`."""
     return write_program(
@@ -237,6 +384,12 @@ def version_program(path: Path, answer: str) -> Path:
         f'echo "$*" >> "{path}.calls"\nif [ "$1" = --version ]; then {answer}; fi\necho "{{}}"',
         answer_version=False,
     )
+
+
+def run_each_operation(program: Path, store: Path) -> None:
+    sops = SubprocessSops(program=str(program))
+    sops.decrypt(store)
+    sops.set_value(store, ("example.com", "alice"), "new")
 
 
 @pytest.mark.parametrize(
@@ -254,6 +407,8 @@ def test_first_use_rejects_a_sops_older_than_3_11(tmp_path: Path, answer: str) -
     assert isinstance(raised.value, KeyringError)
     assert str(program) in str(raised.value)
     assert "sops 3.10.2" in str(raised.value) or "sops 2.0.0" in str(raised.value)
+    with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
+        SubprocessSops(program=str(program)).set_value(store, ("example.com", "alice"), "new")
 
 
 @pytest.mark.parametrize(
@@ -282,9 +437,21 @@ def test_the_version_is_checked_once_per_process(tmp_path: Path, answer: str) ->
     store = tmp_path / "secrets.yaml"
     store.touch()
 
-    SubprocessSops(program=str(program)).decrypt(store)
-    SubprocessSops(program=str(program)).decrypt(store)
+    run_each_operation(program, store)
+    run_each_operation(program, store)
 
     calls = Path(f"{program}.calls").read_text().splitlines()
     assert calls.count("--version --disable-version-check") == 1
-    assert len(calls) == 3
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("keys", [("a[b", "alice"), ("example.com", "[")])
+def test_set_value_refuses_a_key_sops_cannot_address(tmp_path: Path, keys: tuple[str, str]) -> None:
+    program = write_program(tmp_path / "fake-sops", "exit 0")
+    store = tmp_path / "secrets.yaml"
+    store.write_text("before\n")
+
+    with pytest.raises(ValueError, match=r"cannot address a key containing '\['"):
+        SubprocessSops(program=str(program)).set_value(store, keys, "new")
+
+    assert [path.name for path in tmp_path.iterdir()] == sorted(["fake-sops", store.name])

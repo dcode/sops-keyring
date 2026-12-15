@@ -1,5 +1,7 @@
 import os
+import string
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -186,9 +188,155 @@ def test_get_password_raises_when_sops_cannot_read_the_store(
     assert raised.value is failure
 
 
-def test_set_password_is_not_supported_yet(store: Path) -> None:
-    with pytest.raises(PasswordSetError, match="cannot store passwords yet"):
-        SopsKeyring(FakeSops()).set_password("example.com", "alice", "s3cret")
+HARD_PASSWORD = " pä ss;\t$(word) \"'\n "  # noqa: S105 - a test value, not a credential
+
+
+@pytest.mark.parametrize(
+    ("service", "username", "password"),
+    [
+        ("example.org", "carol", "new service"),
+        ("example.com", "bob", "second username"),
+        ("example.com", "alice", "replaced"),
+        ("example.com", "dave", HARD_PASSWORD),
+        ("example.com", "erin", ""),
+        # keyring warns that an empty username is deprecated, but stores it all the same.
+        pytest.param(
+            "example.com",
+            "",
+            "empty username",
+            marks=pytest.mark.filterwarnings("ignore:Empty username:DeprecationWarning"),
+        ),
+        ("example.com", "frank", "1234"),
+    ],
+)
+def test_set_password_round_trips_through_get_password(
+    store: Path, service: str, username: str, password: str
+) -> None:
+    keyring = SopsKeyring(FakeSops({store: {"example.com": {"alice": "s3cret"}}}))
+
+    keyring.set_password(service, username, password)
+
+    assert keyring.get_password(service, username) == password
+
+
+def test_set_password_keeps_the_other_entries(store: Path) -> None:
+    keyring = SopsKeyring(FakeSops({store: {"example.com": {"alice": "s3cret"}}}))
+
+    keyring.set_password("example.com", "bob", "hunter2")
+    keyring.set_password("example.org", "alice", "other")
+
+    assert keyring.get_password("example.com", "alice") == "s3cret"
+    assert keyring.get_password("example.com", "bob") == "hunter2"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["https://[::1]:8080", "100%", "%5B", "%25", 'x"]["y', string.whitespace + string.punctuation],
+)
+def test_set_password_round_trips_any_name(store: Path, name: str) -> None:
+    keyring = SopsKeyring(FakeSops({store: {}}))
+
+    keyring.set_password(name, name, "s3cret")
+
+    assert keyring.get_password(name, name) == "s3cret"
+    assert keyring.get_password(name, name + "x") is None
+
+
+def test_set_password_escapes_only_percent_and_open_bracket_in_the_store(store: Path) -> None:
+    fake = FakeSops({store: {}})
+    keyring = SopsKeyring(fake)
+
+    keyring.set_password("https://[::1]:8080/a]b", "100%5B", "one")
+    keyring.set_password("example.com", "alice@example.com", "two")
+
+    assert fake.documents[store] == {
+        "https://%5B::1]:8080/a]b": {"100%255B": "one"},
+        "example.com": {"alice@example.com": "two"},
+    }
+
+
+def test_get_password_decodes_escaped_names_in_the_store(store: Path) -> None:
+    fake = FakeSops({store: {"https://%5B::1]:8080": {"100%25": "s3cret"}}})
+
+    assert SopsKeyring(fake).get_password("https://[::1]:8080", "100%") == "s3cret"
+
+
+def test_concurrent_writers_all_land(store: Path) -> None:
+    fake = FakeSops({store: {}})
+    fake.write_delay = 0.05
+    usernames = [f"user{number}" for number in range(4)]
+    writers = [
+        threading.Thread(
+            target=SopsKeyring(fake).set_password, args=("example.com", username, username)
+        )
+        for username in usernames
+    ]
+
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    keyring = SopsKeyring(fake)
+    assert [keyring.get_password("example.com", username) for username in usernames] == usernames
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        LockedError("no key can decrypt the store"),
+        IntegrityError("the store failed its integrity check"),
+        SopsError("sops exited with code 1"),
+    ],
+)
+def test_set_password_raises_a_password_set_error_when_sops_fails(
+    store: Path, failure: SopsKeyringError
+) -> None:
+    fake = FakeSops({store: DOCUMENT})
+    fake.failure = failure
+
+    with pytest.raises(PasswordSetError) as raised:
+        SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
+
+    assert isinstance(raised.value, SopsKeyringError)
+    assert raised.value.__cause__ is failure
+    message = str(raised.value)
+    assert "'example.com'" in message
+    assert "'alice'" in message
+    assert str(failure) in message
+    assert "hunter2" not in message
+
+
+@pytest.mark.parametrize("relative", ["secrets.yaml", "missing-dir/secrets.yaml"])
+def test_set_password_into_a_missing_store_is_an_error_for_now(
+    tmp_path: Path, relative: str
+) -> None:
+    keyring = SopsKeyring(FakeSops()).with_properties(path=str(tmp_path / relative))
+
+    with pytest.raises(PasswordSetError, match="does not exist") as raised:
+        keyring.set_password("example.com", "alice", "hunter2")
+
+    assert isinstance(raised.value, SopsKeyringError)
+    assert str(tmp_path / relative) in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_set_password_reports_a_lock_file_it_cannot_open(store: Path) -> None:
+    lock = store.with_name(f"{store.name}.lock")
+    lock.mkdir()
+
+    with pytest.raises(PasswordSetError, match="cannot open the lock file") as raised:
+        SopsKeyring(FakeSops({store: DOCUMENT})).set_password("example.com", "alice", "hunter2")
+
+    assert str(lock) in str(raised.value)
+
+
+def test_set_password_raises_a_configuration_error_unchanged(store: Path) -> None:
+    fake = FakeSops({store: DOCUMENT})
+    fake.failure = ConfigError("sops 3.10.0 is too old")
+
+    with pytest.raises(ConfigError, match="too old"):
+        SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
 
 
 def test_priority_is_zero_by_default(program: Path) -> None:
@@ -297,5 +445,7 @@ def test_a_sops_older_than_3_11_is_a_configuration_error(
     monkeypatch.setenv("KEYRING_PROPERTY_SOPS", str(program))
     store.touch()
 
+    with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
+        SopsKeyring().set_password("example.com", "alice", "hunter2")
     with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
         SopsKeyring().get_password("example.com", "alice")
