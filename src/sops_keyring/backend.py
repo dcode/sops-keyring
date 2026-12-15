@@ -41,17 +41,18 @@ DEFAULT_TIMEOUT: float = 60.0
 """Seconds each sops call may take: generous, as a passphrase prompt may wait on a person."""
 
 
-def parse_number(text: str | float) -> float:
-    """Return `text` as a finite number, or NaN when it is not one.
+def parse_number(value: str | float) -> float:
+    """Return `value` as a finite number, or NaN when it is not one.
 
     Args:
-        text: A number, or the text of one.
+        value: A number, or the text of one.
 
     Returns:
-        The number, or NaN for text that is not a finite number (including "nan" and "inf").
+        The number, or NaN for a value that is not a finite number (including "nan" and
+        "inf").
     """
     try:
-        number = float(text)
+        number = float(value)
     except ValueError:
         return math.nan
     return number if math.isfinite(number) else math.nan
@@ -83,10 +84,10 @@ def password_of(
     return password
 
 
-def usernames(
+def entries_of(
     document: Mapping[StoredName, object], service: str, store: Path
 ) -> dict[StoredName, object] | None:
-    """Return the usernames a decrypted store holds for a service, each with its password.
+    """Return the entries a decrypted store holds for a service: usernames and passwords.
 
     Args:
         document: The decrypted store.
@@ -225,7 +226,7 @@ class SopsKeyring(KeyringBackend):
             SopsError: sops failed for another reason, or did not finish in time.
         """
         store = self._store()
-        entries = self._usernames(store, service)
+        entries = self._read_entries(store, service)
         if entries is None or stored_name(username) not in entries:
             return None
         return password_of(entries, stored_name(username), service, store)
@@ -256,7 +257,7 @@ class SopsKeyring(KeyringBackend):
             password = self.get_password(service, username)
             return None if password is None else SimpleCredential(username, password)
         store = self._store()
-        entries = self._usernames(store, service)
+        entries = self._read_entries(store, service)
         if not entries:
             return None
         # dict keeps the order sops decrypted the store in, which is the file's order.
@@ -271,7 +272,7 @@ class SopsKeyring(KeyringBackend):
             ) from None
         return SimpleCredential(username, password_of(entries, stored, service, store))
 
-    def _usernames(self, store: Path, service: str) -> dict[StoredName, object] | None:
+    def _read_entries(self, store: Path, service: str) -> dict[StoredName, object] | None:
         """Decrypt the store and return the usernames it holds for a service.
 
         Args:
@@ -294,7 +295,7 @@ class SopsKeyring(KeyringBackend):
             document = self._sops().decrypt(store)
         except StoreMissingError:
             return None
-        return usernames(document, service, store)
+        return entries_of(document, service, store)
 
     def _sops(self) -> Sops:
         """Return the runner given at creation, or one for the sops program.
@@ -369,7 +370,7 @@ class SopsKeyring(KeyringBackend):
                     runner.create(store, {keys[0]: {keys[1]: password}})
                 else:
                     # `sops set` would replace a service that is not a map, or crash on a list.
-                    usernames(document, service, store)
+                    entries_of(document, service, store)
                     runner.set_value(store, keys, password)
         except ConfigError, WriteError:
             raise
@@ -400,7 +401,7 @@ class SopsKeyring(KeyringBackend):
         entry = f"service {service!r}, username {username!r}"
         try:
             with write_lock(store):
-                entries = usernames(runner.decrypt(store), service, store)
+                entries = entries_of(runner.decrypt(store), service, store)
                 if entries is None or stored_name(username) not in entries:
                     raise DeleteError(f"cannot delete the password for {entry}: no such entry")
                 if len(entries) == 1:
