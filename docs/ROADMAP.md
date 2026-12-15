@@ -8,7 +8,7 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** project scaffolded; no features yet. Design questions open (below).
+- **State:** project scaffolded; design settled in DESIGN.md; no features yet.
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -28,43 +28,38 @@ environment. Give the exact command to run, and tick each one when it is checked
 
 ## Next up
 
-Rough order. Each item is one pull request or one focused commit.
+Rough order. Each item is one pull request or one focused commit. The design and every
+decision referred to here are in [DESIGN.md](DESIGN.md).
 
-1. Spike: probe the `sops` CLI for what the backend needs (decrypt to stdout, encrypt from
-   stdin with `--filename-override` so `.sops.yaml` rules apply, `sops set`/`sops unset`,
-   exit codes for "no key", "file missing" and "MAC mismatch") with an age key, and record
-   the findings in DESIGN.md. Script under `scripts/`, commit prefix `spike:`.
-2. Decide the open questions below (design interview in progress), record the answers in
-   DESIGN.md, and publish the spec as a GitHub issue labeled `ready-for-agent`.
-3. `SopsKeyring` backend: `get_password`, `set_password`, `delete_password` against a
-   `Sops` protocol (the seam), with an in-process fake for tests; register the
-   `keyring.backends` entry point.
-4. Subprocess adapter for the real `sops` binary, mapping its failures onto the package's
-   errors; integration tests with a throwaway age key, skipped when `sops` is not on `PATH`.
-5. Configuration: file path and backend priority from `keyringrc.cfg` properties and
-   environment variables.
+1. Publish the spec as a GitHub issue labeled `ready-for-agent`.
+2. Spike: probe the `sops` CLI with an age key for what decisions 7, 8 and 14 rely on:
+   `encrypt` from stdin with `--filename-override` (does `.sops.yaml` apply?),
+   `set --value-stdin` (atomic write? creates a missing service?), `unset --idempotent`, and
+   the exit codes for missing file, wrong key, tampered MAC and no creation rule. Set the
+   minimum sops version. Script under `scripts/`, commit prefix `spike:`, findings into
+   DESIGN.md "Further Notes".
+3. Errors and the `Sops` protocol with its in-process fake (decision 11, seam 1).
+4. Backend over the fake: get, set, delete, `get_credential`, path and priority resolution,
+   write locking; `keyring.testing.backend.BackendBasicTests` passing; `keyring.backends`
+   entry point.
+5. Subprocess adapter for the real `sops`, version check, exit-code mapping; adapter tests
+   with a throwaway age key (seam 2); CI installs `sops` and `age` on Linux and macOS.
+6. README: selecting the backend, `.sops.yaml` setup, environment variables, the
+   plaintext-names tradeoff.
 
 ## Later
 
 Ideas with enough shape to keep, not yet scheduled. Move an item to "Next up" when it is
 ready to start, and record any design decision in DESIGN.md.
 
+- A `sops-keyring list` command (or similar) to show services and usernames.
+- A "root key path" setting, to keep the passwords inside an existing sops file.
+- A short-lived cache of the decrypted store, if one sops process per call is too slow.
+- Windows support with a cross-platform lock.
+
 ## Open questions
 
 Decisions waiting on information or on the owner. Remove an entry once it is answered, and
 record the answer where it belongs (DESIGN.md or the code).
 
-- **Talking to sops:** shell out to the `sops` binary (supports every key source, needs sops
-  installed) or a Python reimplementation (no binary, but would have to support each key
-  source itself)? The binary is the likely answer.
-- **File layout:** one file for all secrets, or one file per service? Format: YAML or JSON,
-  and how service and username nest (`service: {username: password}`)?
-- **Where the file lives:** default path (e.g. `~/.config/sops-keyring/secrets.yaml`), and
-  how a user overrides it.
-- **Priority:** what `priority` the backend reports. Too high and it shadows the OS keychain
-  for everyone who installs it; too low and it is never picked without explicit config.
-- **Sync API vs async convention:** `keyring`'s backend API is synchronous, so the sops calls
-  will be blocking subprocess calls. Is an async core with a sync shim worth it?
-- **Credentials:** support `get_credential` with a username-less lookup?
-- **Concurrency:** lock the file during read-modify-write so two processes cannot lose an
-  update.
+- None. The design interview settled the questions; answers are DESIGN.md decisions 1-15.

@@ -20,37 +20,219 @@ Constraints:
 - It must work with every key source sops supports (age, PGP, AWS KMS, GCP KMS, Azure Key
   Vault, HashiCorp Vault) without code per source: sops and its `.sops.yaml` creation rules
   decide which keys encrypt a file.
-- Plaintext secrets must never be written to disk.
+- Plaintext secrets must never be written to disk, and never appear in a process listing.
 
 ## Solution
 
-`sops-keyring` is a `keyring` backend that keeps secrets in a sops-encrypted file, keyed by
-service and username. Reading a password decrypts the file with sops; setting or deleting
-one decrypts, changes the entry in memory and re-encrypts through sops, so the key sources
-and recipients are whatever sops and the file's metadata or `.sops.yaml` say they are.
+`sops-keyring` is a `keyring` backend that keeps passwords in one sops-encrypted file (the
+**store**), shaped as `service → username → password`. Every operation runs the `sops`
+program: reads decrypt the store, writes ask sops to change one entry in place, and the first
+write creates the store with `sops encrypt`, so `.sops.yaml` creation rules choose the keys.
+The backend never handles key material and needs no code per key source.
 
-The package registers itself through the `keyring.backends` entry point, so a user selects it
-the usual way (`keyring --list-backends`, `PYTHON_KEYRING_BACKEND`, or `keyringrc.cfg`).
-Which file it uses, and how it talks to sops, are open questions tracked in
-[ROADMAP.md](ROADMAP.md).
+Installing the package changes nothing on its own: the backend reports priority 0, which
+keeps it out of `keyring`'s default chain. A user opts in the usual way
+(`PYTHON_KEYRING_BACKEND` or `default-keyring` in `keyringrc.cfg`), or raises the priority
+with `SOPS_KEYRING_PRIORITY` to put it into the chain. The store defaults to
+`$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml` (`~/.config/...` when unset), which suits a
+dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 
 ## User Stories
 
-Numbered, grouped by area: "As a <role>, I want <capability>, so that <outcome>."
+### Selecting the backend
+
+1. As a developer who manages secrets with sops, I want to select `sops-keyring` as my
+   `keyring` backend, so that every tool built on `keyring` reads its credentials from my
+   sops-encrypted store.
+2. As a user of tools such as `twine`, `poetry` or `pip`'s keyring support, I want them to
+   work unchanged with this backend, so that I do not have to reconfigure each tool.
+3. As someone who installs a package that depends on `sops-keyring`, I want my existing
+   keychain behavior to stay exactly as it was, so that no program starts running sops or
+   prompting for a PGP passphrase without my say-so.
+4. As a user who wants sops-backed secrets as a fallback, I want to raise the backend's
+   priority with `SOPS_KEYRING_PRIORITY`, so that `keyring`'s chain asks the store after (or
+   before) the OS keychain.
+5. As a user without `sops` installed, I want `keyring` to skip this backend quietly, so that
+   my programs keep working with the other backends.
+6. As a user on a headless server with no keychain daemon, I want a working `keyring`
+   backend, so that tools that store credentials can run there.
+7. As a user, I want `keyring --list-backends` to show this backend with a clear name, so
+   that I can confirm it is installed and see its priority.
+
+### Storing and reading passwords
+
+8. As a user, I want `keyring set <service> <username>` to store the password encrypted in
+   my sops store, so that the password never sits on disk in plain text.
+9. As a user, I want `keyring get <service> <username>` to return the stored password, so
+   that programs can authenticate without prompting me.
+10. As a program, I want a lookup for an entry that does not exist to return nothing, so that
+    I can fall back to prompting the user.
+11. As a user, I want setting an existing entry to replace its password, so that rotating a
+    credential is one command.
+12. As a user, I want passwords with whitespace, punctuation and non-ASCII characters to come
+    back byte for byte, so that no password is mangled.
+13. As a user, I want an empty password and an empty username to be stored and returned like
+    any other value, so that the backend behaves like the other `keyring` backends.
+14. As a user, I want several usernames under one service, so that I can keep credentials for
+    more than one account on the same host.
+15. As a program calling `get_credential(service, None)`, I want the service's username and
+    password when it has one entry, and the first entry in file order when it has several, so
+    that I can log in without knowing the username in advance.
+16. As a user, I want `keyring del <service> <username>` to remove the entry, and the service
+    too when it was the last username, so that the store does not fill with empty entries.
+17. As a program, I want deleting an entry that does not exist to raise `keyring`'s
+    `PasswordDeleteError`, so that I can tell it apart from a successful delete.
+18. As a user who pulls a changed store from git, I want the next lookup to see the change,
+    so that I never get a stale password.
+
+### Keys and the store file
+
+19. As a user of age, PGP, AWS KMS, GCP KMS, Azure Key Vault or HashiCorp Vault, I want my
+    existing sops setup to protect the store, so that I do not manage a second set of keys.
+20. As a user, I want the first write to create the store using my `.sops.yaml` creation
+    rules, so that the right recipients can decrypt it from the start.
+21. As a user without a matching creation rule, I want the first write to fail with a message
+    that says so, so that I know to add a rule to `.sops.yaml`.
+22. As a dotfiles user, I want the store in `~/.config/sops-keyring/` by default (or under
+    `$XDG_CONFIG_HOME`), so that my dotfiles manager can track it.
+23. As a user, I want to point the backend at another file with `KEYRING_PROPERTY_PATH`, so
+    that I can keep separate stores per project or machine.
+24. As a user who prefers JSON, I want a store ending in `.json` to be read and written as
+    JSON, so that I can pick the format by the file name.
+25. As a user who names the store `.env` or `.ini`, I want a clear error, so that I learn
+    those formats cannot hold the nested layout.
+26. As a team member reviewing a change to the store in git, I want to see which service and
+    username changed, so that the review is meaningful; I accept that sops leaves those names
+    unencrypted.
+27. As a user whose decryption needs a person (a PGP passphrase, a hardware key), I want a
+    generous timeout I can change with `KEYRING_PROPERTY_TIMEOUT`, so that slow prompts are
+    not cut off.
+28. As a user with sops outside `PATH`, I want to name the program with
+    `KEYRING_PROPERTY_SOPS`, so that the backend finds it.
+29. As a user, I want sops to see my environment (`SOPS_AGE_KEY_FILE`, `AWS_PROFILE`, Vault
+    and GPG settings), so that it finds my keys the same way it does on the command line.
+
+### Safety and failures
+
+30. As a user, I want a password passed to sops on stdin, never on the command line, so that
+    other users on the machine cannot read it from the process list.
+31. As a user running two programs that write at once, I want both writes to land, so that no
+    update is silently lost.
+32. As a user whose keys are unavailable, I want `keyring`'s `KeyringLocked` error with a
+    plain message, so that I know to unlock or provide the key.
+33. As a user whose store fails sops's integrity check, I want a clear error and no password,
+    so that I never use a tampered or corrupted value.
+34. As a user whose write fails, I want `keyring`'s `PasswordSetError` with the reason, so
+    that I know the password was not saved.
+35. As a user who hand-edited the store and left a number, list or map where a password
+    belongs, I want an error naming the service and username, so that I can fix it instead of
+    receiving a wrong password.
+36. As a user with a sops release older than the backend needs, I want a clear error on first
+    use naming the minimum version, so that I know to upgrade.
+37. As any user, I want no error message or log line to contain a password, so that secrets
+    do not leak into terminals, logs or bug reports.
+38. As a user of any program that imports `keyring`, I want the import to start no process,
+    so that the backend costs nothing until it is used.
+
+### Maintaining the project
+
+39. As a maintainer, I want the backend's behavior tested against an in-process fake of sops,
+    so that the suite is fast and needs no keys or network.
+40. As a maintainer, I want the real sops adapter tested in CI on Linux and macOS with a
+    throwaway age key, so that changes in sops's command line or exit codes are caught.
+41. As a contributor without sops or age installed, I want the adapter tests skipped with a
+    clear reason, so that the rest of the suite still runs.
 
 ## Implementation Decisions
 
 ### Overall shape
 
-How the code is organized and why: the main modules, the seams between them, and what a new
-feature has to touch.
+- **Backend.** A `keyring` backend class implements `get_password`, `set_password`,
+  `delete_password` and `get_credential`, and reports `priority`. It holds the store's
+  rules: the layout, path resolution, validation of values, write locking and the mapping
+  onto `keyring`'s errors. It talks to sops only through the seam below.
+- **The seam: a `Sops` protocol.** Four operations on a store path: decrypt the whole
+  document; set one value at a key path, with the value on stdin; unset one key path,
+  succeeding if it is already gone; and create a new store from a document on stdin. Tests
+  substitute an in-process fake; production uses the subprocess adapter.
+- **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
+  the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
+  onto the package's errors: 2 (cannot read the file) to "store missing", 128 and 111 (no
+  key) to locked, 51 and 52 (MAC mismatch or missing) to an integrity error, and anything
+  else to a generic sops error carrying sops's own message, which names keys but never
+  values. On first use in a process it checks `sops --version` against the minimum.
+- **Registration.** A `keyring.backends` entry point makes `keyring` load the backend.
+
+### Decisions
+
+1. **Run the `sops` program; do not reimplement sops.** The program supports every key
+   source, and following its releases costs nothing. A Python reimplementation would need
+   code and credentials handling per key source.
+2. **Synchronous, not async.** `keyring`'s interface is synchronous. An async core would
+   need `asyncio.run()` inside each call, which fails when the caller already runs an event
+   loop. This is a deliberate exception to the project's async-for-I/O convention.
+3. **Priority 0 by default; opt in to use it.** The backend raises `RuntimeError` from
+   `priority` (so `keyring` skips it) when `sops` cannot be found or the platform is not
+   POSIX. Otherwise it reports `SOPS_KEYRING_PRIORITY` (default 0; a value that is not a
+   number also raises `RuntimeError`). `keyring`'s default chain includes only backends
+   above 0, and asks them in priority order on every lookup, so any positive default would
+   make unrelated programs run sops (and possibly prompt for a passphrase) whenever the OS
+   keychain misses. Above about 5 the backend would also take every write. `priority` only
+   looks up the program on `PATH`; it never starts a process.
+4. **One store, `service → username → password`.** The store's format follows its extension:
+   `.yaml`/`.yml` or `.json`. Other extensions are rejected with a configuration error,
+   because dotenv and ini cannot nest. A value that is not a string is an error naming the
+   service and username. The store belongs to the backend entirely.
+5. **Service and username are visible in the store.** sops encrypts values, not map keys.
+   This is normal for sops, keeps diffs reviewable and allows listing; it is documented in
+   the README. Hashing the names was rejected: it costs readability and listing for little.
+6. **Store location.** `KEYRING_PROPERTY_PATH` (set through `keyring`'s own property
+   mechanism), else `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, else
+   `~/.config/sops-keyring/secrets.sops.yaml`, on Linux and macOS alike.
+7. **Creating the store.** The first `set_password` against a missing store creates it with
+   `sops encrypt --filename-override <store>`, reading the document from stdin, so
+   `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary file
+   in the same directory and is renamed into place. No rule matching is a configuration
+   error. The backend passes no key options of its own.
+8. **Writes go through sops.** Setting uses `sops set --value-stdin`; deleting uses
+   `sops unset --idempotent`, followed by unsetting the service when its last username is
+   gone. sops does the decrypt, change and re-encrypt, so plaintext never exists outside the
+   sops process. *Contingent on the spike:* if `sops set` does not write atomically or
+   cannot create a missing service, writes fall back to decrypt, change in memory, and
+   `sops encrypt` from stdin to a temporary file renamed into place.
+9. **Write locking.** Every write holds an exclusive `fcntl.flock` on a lock file beside the
+   store for its whole read-change-write, including the existence check before a delete.
+   Reads do not lock. POSIX only, which matches decision 13.
+10. **`get_credential`.** With a username, it returns that entry or nothing. Without one, it
+    returns the service's entry when there is exactly one, and the first in file order when
+    there are several, matching the OS keychain backends.
+11. **Errors.** One base, `SopsKeyringError`, with a subclass per failure a caller can act
+    on, each also subclassing the matching `keyring` error so existing callers catch it:
+    keys unavailable → `KeyringLocked`; a failed write → `PasswordSetError`; deleting a
+    missing entry → `PasswordDeleteError`; configuration (bad extension, no creation rule,
+    sops missing or too old, invalid priority) and integrity failures → `KeyringError`. A
+    missing entry on read returns `None`, as `keyring` expects. No message contains a value
+    from the store.
+12. **No cache.** Every call runs sops, so a store changed by `git pull` or another process is
+    seen immediately and decrypted values do not linger. The cost is one sops process per
+    call; a cache can come later if that proves too slow.
+13. **Linux and macOS only.** That is what CI tests and what `fcntl` supports. Windows is out
+    of scope for version 1.
+14. **Minimum sops version.** Set by the spike from the features decisions 7 and 8 rely on
+    (stdin for `encrypt`, `--value-stdin`, `unset --idempotent`); expected to be 3.9 or
+    newer. Checked once per process on first use, never during `priority`.
+15. **Timeout and program path.** Each sops call has a timeout of 60 seconds by default,
+    because a PGP or hardware-key prompt may be waiting on a person;
+    `KEYRING_PROPERTY_TIMEOUT` changes it. `KEYRING_PROPERTY_SOPS` names the program (default
+    `sops`, found on `PATH`).
 
 ### Tooling and code style
 
 - Python 3.14+, uv for environments, hatchling build with the version read from
   `__version__`.
-- Async for all I/O, Google-style docstrings, strict annotations throughout (`X | None`, never
-  `Optional`; built-in generics such as `list[]`).
+- Async for all I/O except where an interface forces otherwise (see decision 2),
+  Google-style docstrings, strict annotations throughout (`X | None`, never `Optional`;
+  built-in generics such as `list[]`).
 - ruff (lint and format, line length 100, including the `S` security and `PT` pytest
   rules), ty (type check, warnings are errors), rumdl
   (Markdown), taplo (TOML), all through pre-commit. Settings live in `pyproject.toml`, except
@@ -64,12 +246,28 @@ feature has to touch.
 
 ## Testing Decisions
 
-- Automated tests run against in-process fakes. Nothing in the suite contacts a real
-  service.
-- Branch coverage is held at 100%; a line that cannot be tested is excluded with
-  `# pragma: no cover` and a reason.
-- What can only be verified by hand is listed in ROADMAP.md under "Confirm against the real
-  thing", with the command to run.
+- A good test drives the backend through what a caller sees: the four `keyring` methods,
+  `priority`, the returned values, the error types and their messages. It never inspects
+  private state or the exact calls made to the fake.
+- **Seam 1, the backend over the fake.** Nearly all behavior is tested here: the layout,
+  `get_credential` ordering, empty usernames and passwords, deleting the last username,
+  values that are not strings, path and priority resolution from the environment, error
+  mapping, and locking (two writers in separate processes or threads, both writes land).
+  The fake keeps documents in memory and can be told to fail the way sops fails.
+- **Seam 2, the adapter against real sops.** With a throwaway age key and a `.sops.yaml` in
+  a temporary directory, these tests cover the exact command lines, the exit-code mapping
+  (missing file, wrong key, tampered MAC, no creation rule), the version check, that no
+  plaintext file appears, and an end-to-end round trip. They are skipped with a reason when
+  `sops` or `age` is not installed.
+- **Prior art.** `keyring` ships `keyring.testing.backend.BackendBasicTests`, a conformance
+  suite for backends. It runs against the backend at both seams; it is the one place where
+  tests use a class, because the suite is written that way. The project's own tests are
+  plain functions, mirroring the source modules.
+- CI installs `sops` and `age` (pinned release binaries on Linux, Homebrew on macOS), so the
+  adapter tests always run there and branch coverage stays at 100%. The README tells
+  contributors to install both to reach full coverage locally.
+- Nothing contacts a real KMS or Vault. Key sources other than age are listed in ROADMAP.md
+  under "Confirm against the real thing", with the command to run.
 
 ## Out of Scope
 
@@ -77,7 +275,26 @@ What this project deliberately does not do, each with the reason.
 
 - **Publishing to PyPI.** Releases are GitHub releases only. If the package is ever
   published, add a trusted-publishing job to the release workflow.
+- **Windows.** No `fcntl`, and CI does not test it. Revisit with a cross-platform lock.
+- **Sharing a sops file with other data** (passwords under a key inside an existing secrets
+  file). The store belongs to the backend; a "root key path" setting can come later.
+- **A command-line tool of our own** (`init`, `list`). The `keyring` CLI already covers get,
+  set and delete. Listing is under "Later" in ROADMAP.md.
+- **Caching decrypted stores.** See decision 12.
+- **Choosing keys.** The backend passes no key options to sops; `.sops.yaml` and the store's
+  own metadata decide.
 
 ## Further Notes
 
-Findings, probe results and context that explain the decisions above.
+- `keyring` facts behind decision 3 (version 25.7): when more than one backend is viable, the
+  default is the chainer backend (priority 10), which wraps every backend above priority 0,
+  sorted highest first. Reads try each until one returns a password; writes and deletes go
+  to the first. The OS keychains report 4.8 to 5.1. Backend properties come from
+  `KEYRING_PROPERTY_*` environment variables; `keyringrc.cfg` only picks the backend.
+- sops facts behind decisions 7, 8 and 11 (version 3.13.3): `set --value-stdin` and
+  `--value-file` keep values out of process listings; `unset --idempotent` succeeds on a
+  missing key; `encrypt` and `decrypt` take `--filename-override` for stdin input. Exit
+  codes: 2 cannot read input, 51 MAC mismatch, 52 MAC not found, 91 invalid key path,
+  111 no encryption key found, 128 could not retrieve key.
+- The spike (ROADMAP.md, "Next up") confirms the sops behaviors that decision 8 depends on
+  and sets the minimum version for decision 14.
