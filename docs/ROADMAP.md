@@ -25,7 +25,7 @@ Last updated: 2026-12-15.
 - [x] [#3](https://github.com/dcode/sops-keyring/issues/3) Spike: probed sops 3.13.3 with
       `scripts/probe_sops.py` (rerun: `python scripts/probe_sops.py`). Writes run `sops set`
       / `sops unset` on a copy renamed into place, since both rewrite the store in place
-      (decision 8); names containing `[` are rejected on write; minimum sops 3.11.0 (decision
+      (decision 8); names containing `[` are percent-encoded (decision 17); minimum sops 3.11.0 (decision
       14); exit-code mapping corrected (100 store missing, 25 integrity; 111 and 52 never
       returned). Findings in DESIGN.md, "Further Notes"
 
@@ -65,16 +65,13 @@ ready to start, and record any design decision in DESIGN.md.
 - A "root key path" setting, to keep the passwords inside an existing sops file.
 - A short-lived cache of the decrypted store, if one sops process per call is too slow.
 - Windows support with a cross-platform lock.
-- Writing services and usernames that contain `[`, which sops's key paths cannot address
-  (decision 8): for example by setting the whole service map, or the decrypt-and-encrypt
-  fallback for those names only.
 
 ## Open questions
 
 Decisions waiting on information or on the owner. Remove an entry once it is answered, and
 record the answer where it belongs (DESIGN.md or the code).
 
-- Does the owner accept the spike's changes to decision 8 (`sops set` on a copy renamed
-  into place instead of the decrypt-and-encrypt fallback; names containing `[` rejected on
-  write) and to the adapter's exit-code mapping? Raised on
-  [#2](https://github.com/dcode/sops-keyring/issues/2).
+- Does the owner accept the spike's change to decision 8 (`sops set` / `sops unset` on a
+  copy renamed into place instead of the decrypt-and-encrypt fallback) and the corrected
+  exit-code mapping? Raised on [#2](https://github.com/dcode/sops-keyring/issues/2). Names
+  containing `[` are settled: percent-encoded (decision 17).

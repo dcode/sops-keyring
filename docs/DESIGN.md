@@ -225,9 +225,7 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    ciphertext of every value it does not touch. **Limit found by the spike:** sops's key
    path parser splits on `[` with no escaping, so a service or username containing `[`
    cannot be addressed (exit 7), and a name such as `x"]["y` would address a different
-   path. `set_password` and `delete_password` reject any name containing `[` with a clear
-   error before running sops; reads are unaffected. Supporting such names is under "Later"
-   in ROADMAP.md.
+   path. Decision 17 handles such names by encoding them in the store.
 9. **Write locking.** Every write holds an exclusive `fcntl.flock` on a lock file beside the
    store for its whole read-change-write, including the existence check before a delete.
    Reads do not lock. POSIX only, which matches decision 13.
@@ -266,6 +264,17 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     is no `init` command in version 1; the README shows a minimal `.sops.yaml` and the
     recipient-variable alternative, and the "no creation rule" error names the store, says
     where sops searched and suggests both.
+17. **Names in the store are percent-encoded for `%` and `[`.** sops's key paths cannot
+    address a name containing `[` (decision 8), yet `keyring`'s own conformance suite uses
+    service names and usernames with every punctuation character. So the backend stores each
+    service and username with `%` written as `%25` and `[` as `%5B` (in that order: `%`
+    first), and decodes both on read; nothing else is encoded. Ordinary names (hosts, URLs,
+    email addresses) appear in the store exactly as given, so diffs stay readable (decision
+    5), and every name `keyring` can pass works. Rejecting such names (the spike's first
+    proposal) was dropped because the backend would not be fully `keyring`-compatible; a
+    list-of-entries layout was rejected because it hides which entry a diff changed. The
+    README tells anyone editing the store by hand that `%` in a stored name is an escape.
+    Encoding on write and decoding on read land together in ticket #5.
 
 ### Tooling and code style
 
