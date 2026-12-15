@@ -42,6 +42,32 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --locked
+      # The adapter tests run the real sops with a throwaway age key; without both programs
+      # they are skipped and coverage falls below the threshold.
+      - name: Install sops and age (Linux, pinned release binaries)
+        if: runner.os == 'Linux'
+        env:
+          SOPS_VERSION: "3.13.3"
+          # From the release's sops-v3.13.3.checksums.txt.
+          SOPS_SHA256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          AGE_VERSION: "1.4.0"
+          # age publishes Sigsum proofs, not checksums: the SHA-256 of the release tarball.
+          AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+        run: |
+          cd "${RUNNER_TEMP}"
+          curl -fsSLo sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  sops" | sha256sum --check --strict
+          curl -fsSLo age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum --check --strict
+          tar -xzf age.tar.gz
+          sudo install -m 0755 sops age/age age/age-keygen /usr/local/bin/
+      - name: Install sops and age (macOS, Homebrew)
+        if: runner.os == 'macOS'
+        run: brew install sops age
+      - name: Show the sops and age versions
+        run: |
+          sops --version --disable-version-check
+          age --version
       - name: Run tests with coverage (fails below the threshold in pyproject.toml)
         run: uv run pytest
 

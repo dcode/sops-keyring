@@ -33,14 +33,19 @@ Last updated: 2026-12-15.
       end: `sops_keyring.backend.SopsKeyring` with its `keyring.backends` entry point,
       `priority` (decision 3), store path and format (decisions 4 and 6), the `Sops`
       protocol (`decrypt` only) with an in-process fake in `tests/fakes.py`, the subprocess
-      adapter in `sops_keyring.sops` with the spike's exit codes
+      adapter in `sops_keyring.sops` with the spike's exit codes, and CI that installs sops
+      3.13.3 and age 1.4.0 (checksum-pinned) on Linux and both from Homebrew on macOS
 
 ## Confirm against the real thing
 
 Behavior that has automated tests but has never run against the real service, data or
 environment. Give the exact command to run, and tick each one when it is checked.
 
-- [ ] Nothing yet.
+- [ ] The CI test job's sops and age install steps, and the adapter tests on macOS with
+      Homebrew's sops and age. CI runs only on `main` and on pull requests, so neither has
+      run yet; `actionlint` passes and the Linux download-and-checksum commands were run by
+      hand. Check: open a pull request and read the "Test (ubuntu-latest)" and
+      "Test (macos-latest)" jobs.
 
 ## Next up
 

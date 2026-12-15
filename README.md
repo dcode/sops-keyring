@@ -144,7 +144,7 @@ GitHub Actions runs on every pull request and on every push to `main`:
 | Job | What it does |
 |---|---|
 | Lint, format and type-check | All pre-commit hooks: ruff, rumdl, taplo and ty |
-| Test | The test suite with the coverage threshold, on Linux and macOS |
+| Test | Installs `sops` and `age` (checksum-pinned release binaries on Linux, Homebrew on macOS), then runs the test suite with the coverage threshold, on Linux and macOS |
 | Build | Builds the sdist and wheel, installs the wheel into a clean environment, and uploads both as an artifact |
 
 Dependabot opens weekly pull requests for GitHub Actions and Python dependency updates.
