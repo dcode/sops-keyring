@@ -233,7 +233,16 @@ def test_set_password_keeps_the_other_entries(store: Path) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["https://[::1]:8080", "100%", "%5B", "%25", 'x"]["y', string.whitespace + string.punctuation],
+    [
+        "https://[::1]:8080",
+        "100%",
+        "%5B",
+        "%25",
+        "%09",
+        'x"]["y',
+        string.whitespace + string.punctuation,
+        "".join(map(chr, [*range(0x20), 0x7F])),
+    ],
 )
 def test_set_password_round_trips_any_name(store: Path, name: str) -> None:
     keyring = SopsKeyring(FakeSops({store: {}}))
@@ -244,16 +253,20 @@ def test_set_password_round_trips_any_name(store: Path, name: str) -> None:
     assert keyring.get_password(name, name + "x") is None
 
 
-def test_set_password_escapes_only_percent_and_open_bracket_in_the_store(store: Path) -> None:
+def test_set_password_escapes_only_percent_open_bracket_and_control_characters_in_the_store(
+    store: Path,
+) -> None:
     fake = FakeSops({store: {}})
     keyring = SopsKeyring(fake)
 
     keyring.set_password("https://[::1]:8080/a]b", "100%5B", "one")
     keyring.set_password("example.com", "alice@example.com", "two")
+    keyring.set_password("\tline\none\x00\x1f\x7f", "pä ss \u2028\x85~", "three")
 
     assert fake.documents[store] == {
         "https://%5B::1]:8080/a]b": {"100%255B": "one"},
         "example.com": {"alice@example.com": "two"},
+        "%09line%0Aone%00%1F%7F": {"pä ss \u2028\x85~": "three"},
     }
 
 

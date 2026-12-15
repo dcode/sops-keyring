@@ -333,20 +333,28 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     is no `init` command in version 1; the README shows a minimal `.sops.yaml` and the
     recipient-variable alternative, and the "no creation rule" error names the store, says
     where sops searched and suggests both.
-17. **Names in the store are percent-encoded for `%` and `[`.** sops's key paths cannot
-    address a name containing `[` (decision 8), yet `keyring`'s own conformance suite uses
-    service names and usernames with every punctuation character. So the backend stores each
-    service and username with `%` written as `%25` and `[` as `%5B` (in that order: `%`
-    first), and decodes both on read; nothing else is encoded. Ordinary names (hosts, URLs,
-    email addresses) appear in the store exactly as given, so diffs stay readable (decision
-    5), and every name `keyring` can pass works. Rejecting such names (the spike's first
-    proposal) was dropped because the backend would not be fully `keyring`-compatible; a
-    list-of-entries layout was rejected because it hides which entry a diff changed. The
-    README tells anyone editing the store by hand that `%` in a stored name is an escape.
+17. **Names in the store are percent-encoded for `%`, `[` and control characters.** sops's
+    key paths cannot address a name containing `[` (decision 8), yet `keyring`'s own
+    conformance suite uses service names and usernames with every punctuation character. So
+    the backend stores each service and username with `[` written as `%5B`, and `%` as `%25`
+    so that the escape can be told from the text, and decodes both on read. Ordinary names
+    (hosts, URLs, email addresses) appear in the store exactly as given, so diffs stay
+    readable (decision 5), and every name `keyring` can pass works. Rejecting such names (the
+    spike's first proposal) was dropped because the backend would not be fully
+    `keyring`-compatible; a list-of-entries layout was rejected because it hides which entry a
+    diff changed. The README tells anyone editing the store by hand that `%` in a stored name
+    is an escape.
     Encoding on write and decoding on read landed together in #5. A read looks up the
-    encoded form of the name it was given, which finds exactly the names a write stores;
-    a decoding function arrives with the first operation that lists names
-    (`get_credential` without a username, #8).
+    encoded form of the name it was given, which finds exactly the names a write stores.
+    **Control characters too (#8).** The conformance suite's whitespace names found that
+    sops (3.13.3, through its YAML library) writes a key that starts with a tab and holds a
+    newline as `null`, so the entry is lost and the store no longer decrypts (exit 25). The
+    ASCII control characters, U+0000 to U+001F and U+007F (tab and newline among them), are
+    therefore encoded as well, each as `%` and two uppercase hex digits (`%09`, `%0A`); with
+    them encoded, every name of 1 to 3 characters drawn from YAML's special characters,
+    spaces and Unicode line separators, and 1,500 random names from the suite's alphabets,
+    round-trip through a YAML store. This also keeps a NUL, which cannot appear in a command
+    line, out of sops's key path. A space and every non-ASCII character are stored as given.
 
 ### Tooling and code style
 

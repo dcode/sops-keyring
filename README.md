@@ -35,10 +35,12 @@ other name is a configuration error. Every password must be a string.
 keys, so anyone who can read the file (or its git history) sees which services and
 usernames it holds, but not the passwords.
 
-**`%` in a stored name is an escape.** sops cannot address a name containing `[`, so the
-backend stores `[` as `%5B`, and `%` itself as `%25`; nothing else changes. A service named
-`https://[::1]:8080` appears in the store as `https://%5B::1]:8080`. Write names the same
-way when you edit the store by hand.
+**`%` in a stored name is an escape.** sops cannot address a name containing `[`, and
+loses some names made of control characters, so the backend stores `[` as `%5B`, each
+control character as `%` and two uppercase hex digits (a tab is `%09`, a newline `%0A`), and
+`%` itself as `%25`; nothing else changes. A service named `https://[::1]:8080` appears in
+the store as `https://%5B::1]:8080`. Write names the same way when you edit the store by
+hand.
 
 The store is `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or
 `~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set.

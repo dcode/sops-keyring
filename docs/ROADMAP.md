@@ -80,6 +80,9 @@ Item 1 can start now: #4, #6 and #7, which it waited on, are done.
 1. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
    `keyring`'s conformance suite. Blocked by: #4, #6, #7 (all done). It adds the function that decodes
    stored names (decision 17), needed when `get_credential` lists a service's usernames.
+   In progress: names are now also encoded for control characters (decision 17), as the
+   conformance suite found that sops's YAML output loses a name that starts with a tab and
+   holds a newline.
 
 ## Later
 

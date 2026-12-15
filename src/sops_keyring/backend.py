@@ -6,6 +6,7 @@ Select it with `PYTHON_KEYRING_BACKEND=sops_keyring.backend.SopsKeyring`.
 import fcntl
 import math
 import os
+import re
 import shutil
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -55,20 +56,26 @@ def parse_number(text: str | float) -> float:
     return number if math.isfinite(number) else math.nan
 
 
+ESCAPED = re.compile(r"[%\[\x00-\x1f\x7f]")
+"""The characters a stored name holds as `%XX` (decision 17)."""
+
+
 def stored_name(name: str) -> str:
     """Return a service name or username as the store holds it (decision 17).
 
-    sops cannot address a key containing `[`, so the store writes `[` as `%5B`, and `%` as
-    `%25` so that the escape can be told from the text. Nothing else changes, so ordinary
-    names read the same in the store.
+    sops cannot address a key containing `[`, and its YAML output loses some keys made of
+    control characters (one that starts with a tab and holds a newline becomes `null`). So
+    the store writes `[` and each ASCII control character as `%` and two uppercase hex
+    digits, and `%` as `%25` so that the escape can be told from the text. Nothing else
+    changes, so ordinary names read the same in the store.
 
     Args:
         name: The service name or username a caller gave.
 
     Returns:
-        The name with `%` replaced by `%25`, then `[` by `%5B`.
+        The name with each of `%`, `[`, U+0000 to U+001F and U+007F written as `%XX`.
     """
-    return name.replace("%", "%25").replace("[", "%5B")
+    return ESCAPED.sub(lambda found: f"%{ord(found.group()):02X}", name)
 
 
 def usernames(document: dict[str, object], service: str, store: Path) -> dict[str, object] | None:

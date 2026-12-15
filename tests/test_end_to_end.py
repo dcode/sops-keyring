@@ -77,7 +77,13 @@ def test_keyring_get_prints_nothing_for_a_missing_entry(
 @requires_sops
 @pytest.mark.parametrize(
     ("service", "username"),
-    [("example.com", "alice"), ("example.com", "bob"), ("https://[::1]:8080", "100%")],
+    [
+        ("example.com", "alice"),
+        ("example.com", "bob"),
+        ("https://[::1]:8080", "100%"),
+        # sops writes a YAML key that starts with a tab and holds a newline as `null`.
+        ("\tservice\nname", "\tuser\nname"),
+    ],
 )
 def test_keyring_set_stores_a_password_keyring_get_returns(
     selected: Path, service: str, username: str
