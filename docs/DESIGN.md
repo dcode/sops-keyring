@@ -157,10 +157,19 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   substitute an in-process fake; production uses the subprocess adapter.
 - **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
   the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
-  onto the package's errors: 2 (cannot read the file) to "store missing", 128 and 111 (no
-  key) to locked, 51 and 52 (MAC mismatch or missing) to an integrity error, and anything
-  else to a generic sops error carrying sops's own message, which names keys but never
-  values. On first use in a process it checks `sops --version` against the minimum.
+  onto the package's errors, as measured by the spike (#3) on sops 3.13.3: 100 from
+  `decrypt` (2 from `set`/`unset`) to "store missing"; 128 (no key could decrypt the data
+  key) to locked; 51 (MAC wrong or missing) and 25 (a value fails to decrypt) to an
+  integrity error; exit 1 whose message says "no matching creation rules" or "config file
+  not found" to "no creation rule"; anything else to a generic sops error carrying sops's
+  own message. The first draft named 2, 111 and 52 instead, but `decrypt` reports a missing
+  file as 100 and 3.13.3 never returns 111 or 52. sops's messages name keys, not values,
+  with two exceptions the spike found: exit 25 quotes a plaintext value a person added by
+  hand, and a store that is not valid YAML or JSON (exit 1) quotes the offending text,
+  whichever command read it. The adapter therefore writes its own message, naming the store
+  and the exit code, for exits 1 and 25, and passes sops's message through for the others.
+  On first use in a process it runs `sops --version --disable-version-check` and checks the
+  first line against the minimum.
 - **Registration.** A `keyring.backends` entry point makes `keyring` load the backend.
 
 ### Decisions
@@ -195,12 +204,30 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    in the same directory and is renamed into place. No rule matching is a configuration
    error. The backend passes no key options of its own. Where sops looks for `.sops.yaml` is
    decision 16.
-8. **Writes go through sops.** Setting uses `sops set --value-stdin`; deleting uses
-   `sops unset --idempotent`, followed by unsetting the service when its last username is
-   gone. sops does the decrypt, change and re-encrypt, so plaintext never exists outside the
-   sops process. *Contingent on the spike:* if `sops set` does not write atomically or
-   cannot create a missing service, writes fall back to decrypt, change in memory, and
-   `sops encrypt` from stdin to a temporary file renamed into place.
+8. **Writes go through sops, on a copy renamed into place.** Setting uses
+   `sops set --value-stdin`; deleting uses `sops unset --idempotent`, followed by unsetting
+   the service when its last username is gone (sops leaves an empty `service: {}` map
+   otherwise). sops does the decrypt, change and re-encrypt, so plaintext never exists
+   outside the sops process. The spike (#3) found that `sops set` and `sops unset` rewrite
+   the file in place (truncate and write, same inode), so they are not atomic: a reader can
+   see a short file and a crash leaves a broken store. So, under the write lock, the backend
+   copies the store to a temporary file in the same directory whose name ends in the store's
+   extension (sops picks the format from it), keeping the store's permission bits, runs
+   `sops set` or `sops unset` on the copy, and renames the copy over the store; on failure
+   it removes the copy. `sops set` adds a missing service as well as a missing username.
+   The value on stdin is JSON: the backend sends `json.dumps(password)`, since raw text
+   fails (exit 7) and unquoted digits would be stored as a number. The documented fallback
+   (decrypt, change in memory, `sops encrypt` from stdin) was rejected: it draws a new data
+   key and the keys from `.sops.yaml` on every write, so every ciphertext in the store
+   changes (unreviewable diffs, against story 26), every write needs a matching creation
+   rule (against decision 16, where only creation does), and keys added later with
+   `sops updatekeys` are dropped. `sops set` on a copy keeps the store's own keys and the
+   ciphertext of every value it does not touch. **Limit found by the spike:** sops's key
+   path parser splits on `[` with no escaping, so a service or username containing `[`
+   cannot be addressed (exit 7), and a name such as `x"]["y` would address a different
+   path. `set_password` and `delete_password` reject any name containing `[` with a clear
+   error before running sops; reads are unaffected. Supporting such names is under "Later"
+   in ROADMAP.md.
 9. **Write locking.** Every write holds an exclusive `fcntl.flock` on a lock file beside the
    store for its whole read-change-write, including the existence check before a delete.
    Reads do not lock. POSIX only, which matches decision 13.
@@ -219,9 +246,10 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     call; a cache can come later if that proves too slow.
 13. **Linux and macOS only.** That is what CI tests and what `fcntl` supports. Windows is out
     of scope for version 1.
-14. **Minimum sops version.** Set by the spike from the features decisions 7 and 8 rely on
-    (stdin for `encrypt`, `--value-stdin`, `unset --idempotent`); expected to be 3.9 or
-    newer. Checked once per process on first use, never during `priority`.
+14. **Minimum sops version: 3.11.0.** Set by the spike (#3) from the features decisions 7
+    and 8 rely on: `set --value-stdin` arrived in 3.11.0, the latest of them (the rest are in
+    "Further Notes"). Checked once per process on first use with
+    `sops --version --disable-version-check`, never during `priority`.
 15. **Timeout and program path.** Each sops call has a timeout of 60 seconds by default,
     because a PGP or hardware-key prompt may be waiting on a person;
     `KEYRING_PROPERTY_TIMEOUT` changes it. `KEYRING_PROPERTY_SOPS` names the program (default
@@ -313,5 +341,87 @@ What this project deliberately does not do, each with the reason.
   up to 100 parents; `--config` or `SOPS_CONFIG` replaces the search. A creation rule's
   `path_regex` is matched against the file's path relative to the config file's directory,
   and a rule without `path_regex` matches every file.
-- The spike (ROADMAP.md, "Next up") confirms the sops behaviors that decision 8 depends on
-  and sets the minimum version for decision 14.
+- The exit codes above are the ones sops 3.13.3 defines (`cmd/sops/codes/codes.go`); the
+  spike below records which ones it actually returns.
+
+### Spike: the sops command line (#3)
+
+Measured on sops 3.13.3 with age keys, by `scripts/probe_sops.py`. Rerun it with
+`python scripts/probe_sops.py` (needs only `sops` and `age-keygen`; everything stays in a
+temporary directory with its own `HOME` and `SOPS_AGE_KEY_FILE`). It prints each behavior
+next to the 3.13.3 result and exits 1 when any differs, so it also checks a new sops release.
+
+- **`sops encrypt` from stdin with `--filename-override` applies the creation rule**, and
+  the rule comes from the `.sops.yaml` found from the working directory: run from the
+  store's directory it used the store's rule; run from a caller's directory holding a
+  catch-all rule for another key, it used the caller's rule and key. This confirms decision
+  16. A rule in a parent directory matches with `path_regex` relative to that directory
+  (`^sub/secrets\.sops\.yaml$`). Without `--filename-override` stdin input fails with exit
+  8. No matching rule: exit 1, `error loading config: no matching creation rules found`. No
+  `.sops.yaml` and no recipient variables: exit 1, `config file not found, or has no
+  creation rules, and no keys provided through command line options`.
+
+- **`sops set --value-stdin` is not atomic.** It decrypts, changes the tree, then
+  `os.Create`s the file (truncate) and writes it; the inode stays the same. It adds a
+  missing service as well as a missing username, keeps the ciphertext of every value it
+  does not change, and needs no matching creation rule (a `.sops.yaml` that fails to parse
+  still fails it). stdin is parsed as JSON: raw text exits 7 (`Value for --set is not valid
+  JSON`), `123` is stored as a number, `"123"` as a string; whitespace, quotes, newlines,
+  non-ASCII, an empty password and an empty username round-trip. Run on a copy whose name
+  ends in `.yaml` (or with `--input-type`/`--output-type`) it works the same, and the copy
+  renamed over the store decrypts; a copy ending in `.tmp` is parsed as JSON and fails.
+  Re-encrypting the decrypted document with `sops encrypt` instead changes every
+  ciphertext. Setting below an existing string replaces it with a map without complaint,
+  and setting the root path (`""`) panics with exit 2.
+
+- **Key paths** (`["service"]["username"]`) are parsed by splitting on `[`, then stripping
+  one quote from each end of each part, with no escaping. A name containing `[` fails with
+  exit 7 (`Invalid set index format`); `]` and `"` inside a name are kept, but a name such
+  as `x"]["y` addresses `x`, then `y`. `svc.alice` style paths exit 7 for `set`/`unset` and
+  91 for `decrypt --extract`.
+
+- **`sops unset --idempotent` succeeds (exit 0)** on a missing username and on a missing
+  service. Without `--idempotent` both exit 1 with `Key not found: <name>`. Unsetting the
+  last username leaves `service: {}`; unsetting `["service"]` then removes it, and the
+  store decrypts to `{}`. It writes in place, like `set`.
+
+- **Failures** (`decrypt` unless noted):
+
+  | Failure | Exit | Message (first line) |
+  |---|---|---|
+  | Store missing | 100 | `Error: cannot operate on non-existent file "<path>"` |
+  | Store missing, `set`/`unset` | 2 | `Error reading file: open <path>: no such file or directory` |
+  | Wrong age key, or key file missing | 128 | `Failed to get the data key required to decrypt the SOPS file.` |
+  | MAC tampered | 51 | `Cannot decrypt MAC: Could not decrypt with AES_GCM: ...` |
+  | MAC removed | 51 | `MAC mismatch. File has no MAC, computed <hex>` |
+  | A value's ciphertext tampered | 25 | `Error decrypting tree: ... Could not decrypt value: ...` |
+  | A plaintext value added by hand | 25 | `... Input string <text> does not match sops' data format` |
+  | Store not valid YAML | 1 | `yaml: unmarshal errors:`, then a line quoting the text |
+  | No matching creation rule (`encrypt`) | 1 | `error loading config: no matching creation rules found` |
+  | No `.sops.yaml` at all (`encrypt`) | 1 | `config file not found, or has no creation rules, ...` |
+  | Invalid key path, `set`/`unset` | 7 | `Invalid set index format` / `Invalid unset index format` |
+  | Invalid key path, `decrypt --extract` | 91 | `error parsing --extract path: ...` |
+  | Missing key, `decrypt --extract` | 1 | `error truncating tree: component ['<name>'] not found` |
+
+  Exit 111 (no encryption key found) and 52 (MAC not found) are defined but no code path in
+  3.13.3 returns them. Exit 2 is ambiguous: a Go panic also exits 2. The messages for a
+  hand-added plaintext value (25) and for a store that does not parse (1) quote the text,
+  so the adapter must not pass them through (decision 11).
+
+- **Version check.** `sops --version` contacts GitHub and prints warnings on stderr when it
+  cannot. `sops --version --disable-version-check` prints only `sops 3.13.3` on stdout, exit
+  0 (flag since 3.8.0; `SOPS_DISABLE_VERSION_CHECK=true` works since 3.10.0).
+
+- **Releases that introduced each feature** (sops `CHANGELOG.md` and `cmd/sops/main.go` at
+  each tag):
+
+  | Feature | Release |
+  |---|---|
+  | `--version --disable-version-check` | 3.8.0 |
+  | `encrypt`, `decrypt`, `set` subcommands; `--filename-override` | 3.9.0 |
+  | `unset`, with `--idempotent` | 3.9.0 |
+  | `encrypt`/`decrypt` read stdin without a device path | 3.10.0 |
+  | `set --idempotent` (not needed) | 3.10.0 |
+  | `set --value-stdin` | 3.11.0 |
+
+  The minimum is therefore 3.11.0 (decision 14).

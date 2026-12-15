@@ -8,7 +8,8 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** project scaffolded; design settled in DESIGN.md; no features yet.
+- **State:** project scaffolded; design settled in DESIGN.md; sops spike (#3) done; no
+  features yet.
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -21,6 +22,12 @@ Last updated: 2026-12-15.
 - [x] Design interview; spec in DESIGN.md and published as
       [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2)
 - [x] Spec broken into six tickets, #3-#8, with blocking links
+- [x] [#3](https://github.com/dcode/sops-keyring/issues/3) Spike: probed sops 3.13.3 with
+      `scripts/probe_sops.py` (rerun: `python scripts/probe_sops.py`). Writes run `sops set`
+      / `sops unset` on a copy renamed into place, since both rewrite the store in place
+      (decision 8); names containing `[` are rejected on write; minimum sops 3.11.0 (decision
+      14); exit-code mapping corrected (100 store missing, 25 integrity; 111 and 52 never
+      returned). Findings in DESIGN.md, "Further Notes"
 
 ## Confirm against the real thing
 
@@ -34,19 +41,17 @@ environment. Give the exact command to run, and tick each one when it is checked
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Items 1 and 2 can start now.
+Item 1 can start now; the spike (#3) that items 2 and 3 also waited on is done.
 
-1. [#3](https://github.com/dcode/sops-keyring/issues/3) Spike: probe the sops command line
-   (settles decisions 8 and 14). Blocked by: none.
-2. [#4](https://github.com/dcode/sops-keyring/issues/4) Read a stored password end to end
+1. [#4](https://github.com/dcode/sops-keyring/issues/4) Read a stored password end to end
    (tracer bullet: backend, entry point, fake, adapter, CI with sops and age). Blocked by:
    none.
-3. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
+2. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
    Blocked by: #3, #4.
-4. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
+3. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
    Blocked by: #3, #5.
-5. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
-6. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+4. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
+5. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
    `keyring`'s conformance suite. Blocked by: #4, #6, #7.
 
 ## Later
@@ -60,10 +65,16 @@ ready to start, and record any design decision in DESIGN.md.
 - A "root key path" setting, to keep the passwords inside an existing sops file.
 - A short-lived cache of the decrypted store, if one sops process per call is too slow.
 - Windows support with a cross-platform lock.
+- Writing services and usernames that contain `[`, which sops's key paths cannot address
+  (decision 8): for example by setting the whole service map, or the decrypt-and-encrypt
+  fallback for those names only.
 
 ## Open questions
 
 Decisions waiting on information or on the owner. Remove an entry once it is answered, and
 record the answer where it belongs (DESIGN.md or the code).
 
-- None. The design interview settled the questions; answers are DESIGN.md decisions 1-16.
+- Does the owner accept the spike's changes to decision 8 (`sops set` on a copy renamed
+  into place instead of the decrypt-and-encrypt fallback; names containing `[` rejected on
+  write) and to the adapter's exit-code mapping? Raised on
+  [#2](https://github.com/dcode/sops-keyring/issues/2).
