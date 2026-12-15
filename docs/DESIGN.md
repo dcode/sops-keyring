@@ -150,7 +150,8 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 - **Backend.** A `keyring` backend class implements `get_password`, `set_password`,
   `delete_password` and `get_credential`, and reports `priority`. It holds the store's
   rules: the layout, path resolution, validation of values, write locking and the mapping
-  onto `keyring`'s errors. It talks to sops only through the seam below.
+  onto `keyring`'s errors. How names are written in the store (decision 17) is a module of
+  its own, `sops_keyring.names`. It talks to sops only through the seam below.
 - **The seam: a `Sops` protocol.** Four operations on a store path: decrypt the whole
   document (`decrypt`, #4); set one value at a key path, with the value on stdin
   (`set_value`, #5); unset one key path, succeeding if it is already gone (`unset_value`,
