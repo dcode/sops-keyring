@@ -4,10 +4,10 @@ A `keyring` backend that keeps passwords in one [sops](https://github.com/getsop
 file, the **store**. Any key source sops supports (age, PGP, AWS KMS, GCP KMS, Azure Key Vault,
 HashiCorp Vault) protects it; the backend runs the `sops` program and never handles keys itself.
 
-**Status:** reading and storing work (`keyring get`, `keyring set`,
-`keyring.get_password`, `keyring.set_password`) in a store that exists. Creating the store
-on the first write and deleting passwords are not supported yet, so for now make the store
-by hand with `sops`, as below. Linux and macOS only.
+**Status:** reading, storing and deleting work (`keyring get`, `keyring set`,
+`keyring del`, and the matching `keyring` functions) in a store that exists. Creating the
+store on the first write is not supported yet, so for now make the store by hand with
+`sops`, as below. Linux and macOS only.
 
 ## Requirements
 
@@ -95,6 +95,15 @@ lock on `<store>.lock` (for example `secrets.sops.yaml.lock`), so programs writi
 take turns and none of their changes is lost. The lock file stays beside the store: add it
 to `.gitignore` if the store lives in a repository.
 
+```bash
+keyring del example.com alice
+```
+
+`keyring del` removes the entry, and the service too when that was its last username, so
+the store keeps no empty services. Like `keyring set`, it runs `sops unset` on a copy
+renamed over the store, under the same lock, and leaves every other ciphertext as it was.
+Deleting an entry that is not there fails with `DeleteError`.
+
 `keyring get` prints nothing (and exits 1) when the store has no such service or username.
 `keyring --list-backends` lists the backend as `sops_keyring.backend.SopsKeyring` with its
 priority; it is missing from the list when `sops` cannot be found.
@@ -127,6 +136,8 @@ error, so code written for any backend handles it:
 - The store fails sops's integrity check (tampered or corrupted): `IntegrityError`.
 - A password could not be stored, including when the store does not exist yet:
   `WriteError`, a `keyring.errors.PasswordSetError`, whose message gives sops's reason.
+- A password could not be deleted, or there was none (no such service, username or store):
+  `DeleteError`, a `keyring.errors.PasswordDeleteError`.
 - A bad setting, a `sops` older than 3.11.0, or a store whose layout is wrong:
   `ConfigError` or `StoreFormatError`.
 

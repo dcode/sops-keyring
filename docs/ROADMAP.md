@@ -8,9 +8,9 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** reading (#4) and setting (#5) work end to end in a store made by hand with
-  `sops`: `keyring get` and `keyring set`. Setting into a missing store raises
-  `PasswordSetError` until #6; deleting is not supported yet (#7).
+- **State:** reading (#4), setting (#5) and deleting (#7) work end to end in a store made
+  by hand with `sops`: `keyring get`, `keyring set` and `keyring del`. Setting into a
+  missing store raises `PasswordSetError` until #6.
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -42,6 +42,12 @@ Last updated: 2026-12-15.
       write failures are `PasswordSetError` (decision 11); the sops version (3.11.0 or
       newer) is checked once per process (decision 14). Concurrent `keyring set` processes
       against the real sops all land
+- [x] [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password:
+      `delete_password` and `Sops.unset_value`, which runs `sops unset --idempotent` on a
+      copy renamed over the store (decision 8). Under the write lock it decrypts the store
+      to check the entry exists, then unsets the username, or the whole service when that
+      was its last username (decisions 8 and 9). A missing username, service or store, and
+      any sops failure, raise `DeleteError`, a `PasswordDeleteError` (decision 11)
 
 ## Confirm against the real thing
 
@@ -59,13 +65,12 @@ environment. Give the exact command to run, and tick each one when it is checked
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Items 1 and 2 can start now: #3 and #5, which they waited on, are done.
+Item 1 can start now: #3 and #5, which it waited on, are done.
 
 1. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
    Blocked by: #3, #5.
-2. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
-3. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
-   `keyring`'s conformance suite. Blocked by: #4, #6, #7. It adds the function that decodes
+2. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+   `keyring`'s conformance suite. Blocked by: #4, #6, #7 (done). It adds the function that decodes
    stored names (decision 17), needed when `get_credential` lists a service's usernames.
 
 ## Later

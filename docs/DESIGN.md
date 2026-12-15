@@ -153,7 +153,8 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   onto `keyring`'s errors. It talks to sops only through the seam below.
 - **The seam: a `Sops` protocol.** Four operations on a store path: decrypt the whole
   document (`decrypt`, #4); set one value at a key path, with the value on stdin
-  (`set_value`, #5); unset one key path, succeeding if it is already gone; and create a new
+  (`set_value`, #5); unset one key path, succeeding if it is already gone (`unset_value`,
+  #7); and create a new
   store from a document on stdin. Tests substitute an in-process fake; production uses the
   subprocess adapter. The key path the backend passes is already encoded (decision 17); the
   adapter refuses a key containing `[` rather than let sops address a different path.
@@ -244,7 +245,13 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    rename, and is removed in every case. A write does not decrypt the store first, so it
    costs one sops process; the price is that a service a person hand-edited into something
    other than a map is replaced by a map holding the new entry, as `sops set` does, where a
-   read would have reported it (decision 4).
+   read would have reported it (decision 4). As built in #7: a delete decrypts the store
+   under the lock to check that the entry exists (decision 9), so it costs two sops
+   processes. When the entry is its service's last username, it unsets the service alone
+   instead of the username and then the service: one `sops unset`, one rename, and no moment
+   when the store holds `service: {}`. A delete removes an entry whatever its value, so a
+   number or map a person left where a password belongs can be deleted; a service that is
+   not a map is reported, as a read reports it.
 9. **Write locking.** Every write holds an exclusive `fcntl.flock` on a lock file beside the
    store for its whole read-change-write, including the existence check before a delete.
    Reads do not lock. POSIX only, which matches decision 13. The lock file is
@@ -272,6 +279,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     its `__cause__`, so a caller of `set_password` needs to catch only `PasswordSetError`.
     Configuration errors, including a sops that is too old, are not wrapped: they are not a
     failure of this write but of the setup, and stay `ConfigError` (settled in #5).
+    Deleting follows the same rule (settled in #7): a missing username, a missing service, a
+    missing store, a service that is not a map, and any failure in sops raise `DeleteError`
+    (a `PasswordDeleteError`) naming the service and username, with the underlying error,
+    if any, as its `__cause__`, so a caller of `delete_password` needs to catch only
+    `PasswordDeleteError`; configuration errors stay `ConfigError`.
 12. **No cache.** Every call runs sops, so a store changed by `git pull` or another process is
     seen immediately and decrypted values do not linger. The cost is one sops process per
     call; a cache can come later if that proves too slow.

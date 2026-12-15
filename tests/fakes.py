@@ -49,3 +49,18 @@ class FakeSops:
         node[keys[-1]] = value
         time.sleep(self.write_delay)
         self.documents[store] = document
+
+    def unset_value(self, store: Path, keys: Sequence[str]) -> None:
+        """Remove a key path if it is there, leaving an emptied map behind, as `sops unset` does."""
+        if self.failure is not None:
+            raise self.failure
+        if store not in self.documents:
+            raise StoreMissingError(f"the store {store} does not exist")
+        document = copy.deepcopy(self.documents[store])
+        node: object = document
+        for key in keys[:-1]:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(keys[-1], None)
+        time.sleep(self.write_delay)
+        self.documents[store] = document

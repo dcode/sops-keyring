@@ -17,6 +17,7 @@ from keyring.compat import properties
 
 from sops_keyring.errors import (
     ConfigError,
+    DeleteError,
     SopsKeyringError,
     StoreFormatError,
     StoreMissingError,
@@ -68,6 +69,32 @@ def stored_name(name: str) -> str:
         The name with `%` replaced by `%25`, then `[` by `%5B`.
     """
     return name.replace("%", "%25").replace("[", "%5B")
+
+
+def usernames(document: dict[str, object], service: str, store: Path) -> dict[str, object] | None:
+    """Return the usernames a decrypted store holds for a service, each with its password.
+
+    Args:
+        document: The decrypted store.
+        service: The service name, as a caller gave it.
+        store: The store's path, for the error message.
+
+    Returns:
+        The service's map of stored usernames to passwords, or `None` when the store has no
+        such service.
+
+    Raises:
+        StoreFormatError: The service is not a map.
+    """
+    # Looking up the stored form of each name decodes the store's names (decision 17).
+    if stored_name(service) not in document:
+        return None
+    entries = document[stored_name(service)]
+    if not isinstance(entries, dict):
+        raise StoreFormatError(
+            f"service {service!r} in the store {store} is not a map of usernames to passwords"
+        )
+    return entries
 
 
 def default_store() -> Path:
@@ -188,15 +215,8 @@ class SopsKeyring(KeyringBackend):
             document = self._sops().decrypt(store)
         except StoreMissingError:
             return None
-        # Looking up the stored form of each name decodes the store's names (decision 17).
-        if stored_name(service) not in document:
-            return None
-        entries = document[stored_name(service)]
-        if not isinstance(entries, dict):
-            raise StoreFormatError(
-                f"service {service!r} in the store {store} is not a map of usernames to passwords"
-            )
-        if stored_name(username) not in entries:
+        entries = usernames(document, service, store)
+        if entries is None or stored_name(username) not in entries:
             return None
         password = entries[stored_name(username)]
         if not isinstance(password, str):
@@ -266,3 +286,44 @@ class SopsKeyring(KeyringBackend):
             raise
         except SopsKeyringError as error:
             raise WriteError(f"cannot store the password for {entry}: {error}") from error
+
+    @override
+    def delete_password(self, service: str, username: str) -> None:
+        """Delete the password stored for `username` under `service`.
+
+        Deleting the service's last username deletes the service too, so the store keeps no
+        empty maps. The check that the entry exists and its removal hold the write lock
+        together, so no other write can come between them.
+
+        Args:
+            service: The service name.
+            username: The username.
+
+        Raises:
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, the
+                timeout is not a positive number, or sops cannot be run or is too old.
+            DeleteError: The store has no such entry, the store does not exist, or sops could
+                not read or change it (a `PasswordDeleteError`). The error behind it, if any,
+                is its `__cause__`.
+        """
+        store = self._store()
+        runner = self._sops()
+        entry = f"service {service!r}, username {username!r}"
+        try:
+            with write_lock(store):
+                entries = usernames(runner.decrypt(store), service, store)
+                if entries is None or stored_name(username) not in entries:
+                    raise DeleteError(f"cannot delete the password for {entry}: no such entry")
+                if len(entries) == 1:
+                    # sops would leave the service as an empty map; removing it takes one run.
+                    runner.unset_value(store, (stored_name(service),))
+                else:
+                    runner.unset_value(store, (stored_name(service), stored_name(username)))
+        except StoreMissingError:
+            raise DeleteError(
+                f"cannot delete the password for {entry}: the store {store} does not exist"
+            ) from None
+        except ConfigError, DeleteError:
+            raise
+        except SopsKeyringError as error:
+            raise DeleteError(f"cannot delete the password for {entry}: {error}") from error

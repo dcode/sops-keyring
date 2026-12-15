@@ -127,6 +127,36 @@ def test_keyring_set_into_a_missing_store_fails_and_says_why(
 
 
 @requires_sops
+def test_keyring_del_removes_the_entry_and_its_emptied_service(selected: Path) -> None:
+    run_keyring("set", "example.com", "bob", stdin="two\n")
+
+    first = run_keyring("del", "example.com", "alice")
+    second = run_keyring("del", "example.com", "bob")
+
+    assert [(result.returncode, result.stderr) for result in (first, second)] == [(0, "")] * 2
+    assert run_keyring("get", "example.com", "alice").returncode == 1
+    assert run_keyring("get", "example.com", "bob").returncode == 1
+    assert "example.com" not in selected.read_text()
+
+
+@requires_sops
+@pytest.mark.parametrize(
+    ("service", "username"), [("example.com", "bob"), ("example.org", "alice")]
+)
+def test_keyring_del_of_a_missing_entry_fails_and_says_why(
+    selected: Path, service: str, username: str
+) -> None:
+    before = selected.read_bytes()
+
+    result = run_keyring("del", service, username)
+
+    assert result.returncode != 0
+    assert "DeleteError" in result.stderr
+    assert "no such entry" in result.stderr
+    assert selected.read_bytes() == before
+
+
+@requires_sops
 def test_keyring_lists_the_backend_with_its_priority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SOPS_KEYRING_PRIORITY", "0.5")
 

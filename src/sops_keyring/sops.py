@@ -91,6 +91,26 @@ class Sops(Protocol):
         """
         ...
 
+    def unset_value(self, store: Path, keys: Sequence[str]) -> None:
+        """Remove the key path from the store, and everything under it, if it is there.
+
+        Succeeds when the key path is already gone. A map emptied by the removal stays in the
+        store, as `sops unset` leaves it.
+
+        Args:
+            store: The absolute path of the store, which must exist.
+            keys: The key path, outermost first, such as `[service, username]`. No key may
+                contain `[`: sops cannot address it.
+
+        Raises:
+            ConfigError: The sops program cannot be run, or is older than 3.11.0.
+            StoreMissingError: The store does not exist.
+            LockedError: None of the store's keys is available.
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: sops failed for another reason; the store is unchanged.
+        """
+        ...
+
 
 class SubprocessSops:
     """Runs the sops program.
@@ -124,13 +144,47 @@ class SubprocessSops:
     def set_value(self, store: Path, keys: Sequence[str], value: str) -> None:
         """Set the string at a key path in the store. See `Sops.set_value`.
 
-        `sops set` rewrites a file in place, so it runs on a copy beside the store, which then
-        replaces the store in one rename: a reader sees the old store or the new one, never a
-        partial file, and a failure leaves the store as it was (decision 8). The copy is
-        encrypted like the store, and is removed whatever happens.
+        Runs `sops set --value-stdin` through `_change`.
 
         Raises:
             ValueError: A key contains `[`, which sops would split into a different path.
+        """
+        # sops parses stdin as JSON: raw text fails, and bare digits would become a number.
+        self._change(store, keys, "set", "--value-stdin", stdin=json.dumps(value).encode())
+
+    def unset_value(self, store: Path, keys: Sequence[str]) -> None:
+        """Remove a key path from the store if it is there. See `Sops.unset_value`.
+
+        Runs `sops unset --idempotent` through `_change`.
+
+        Raises:
+            ValueError: A key contains `[`, which sops would split into a different path.
+        """
+        self._change(store, keys, "unset", "--idempotent")
+
+    def _change(
+        self, store: Path, keys: Sequence[str], *command: str, stdin: bytes | None = None
+    ) -> None:
+        """Run a sops command that changes the store at a key path, on a copy of the store.
+
+        `sops set` and `sops unset` rewrite a file in place, so the command runs on a copy
+        beside the store, which then replaces the store in one rename: a reader sees the old
+        store or the new one, never a partial file, and a failure leaves the store as it was
+        (decision 8). The copy is encrypted like the store, and is removed whatever happens.
+
+        Args:
+            store: The absolute path of the store, which must exist.
+            keys: The key path, outermost first.
+            *command: The sops subcommand and its options, which come before the file.
+            stdin: What to write to sops's standard input.
+
+        Raises:
+            ValueError: A key contains `[`, which sops would split into a different path.
+            ConfigError: The sops program cannot be run, or is older than 3.11.0.
+            StoreMissingError: The store does not exist.
+            LockedError: None of the store's keys is available.
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: The store cannot be copied, or sops failed for another reason.
         """
         if any("[" in key for key in keys):
             raise ValueError("sops cannot address a key containing '['")
@@ -150,16 +204,7 @@ class SubprocessSops:
             except OSError as error:
                 raise SopsError(f"cannot copy the store {store}: {error.strerror}") from None
             index = "".join(f'["{key}"]' for key in keys)
-            # sops parses stdin as JSON: raw text fails, and bare digits would become a number.
-            self._run(
-                store,
-                "set",
-                "--value-stdin",
-                str(copy),
-                index,
-                stdin=json.dumps(value).encode(),
-                action="change",
-            )
+            self._run(store, *command, str(copy), index, stdin=stdin, action="change")
             with copy.open("rb") as written:
                 os.fsync(written.fileno())
             copy.replace(store)

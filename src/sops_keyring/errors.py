@@ -7,7 +7,7 @@ Every error is a `SopsKeyringError`. Each one a caller can act on also subclasse
 matching `keyring` error, so code written for any `keyring` backend catches it unchanged.
 """
 
-from keyring.errors import KeyringError, KeyringLocked, PasswordSetError
+from keyring.errors import KeyringError, KeyringLocked, PasswordDeleteError, PasswordSetError
 
 
 class SopsKeyringError(Exception):
@@ -47,3 +47,7 @@ class SopsError(SopsKeyringError, KeyringError):
 
 class WriteError(SopsKeyringError, PasswordSetError):
     """A password could not be stored."""
+
+
+class DeleteError(SopsKeyringError, PasswordDeleteError):
+    """A password could not be deleted, or there was none to delete."""

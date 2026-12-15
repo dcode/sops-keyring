@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from keyring.errors import KeyringError, KeyringLocked, PasswordSetError
+from keyring.errors import KeyringError, KeyringLocked, PasswordDeleteError, PasswordSetError
 
 from sops_keyring.backend import SopsKeyring
 from sops_keyring.errors import (
@@ -14,6 +14,7 @@ from sops_keyring.errors import (
     LockedError,
     SopsError,
     SopsKeyringError,
+    StoreFormatError,
 )
 from tests.conftest import write_program
 from tests.fakes import FakeSops
@@ -449,3 +450,178 @@ def test_a_sops_older_than_3_11_is_a_configuration_error(
         SopsKeyring().set_password("example.com", "alice", "hunter2")
     with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
         SopsKeyring().get_password("example.com", "alice")
+
+
+def test_delete_password_leaves_the_other_usernames_readable(store: Path) -> None:
+    keyring = SopsKeyring(FakeSops({store: {"example.com": {"alice": "one", "bob": "two"}}}))
+
+    keyring.delete_password("example.com", "alice")
+
+    assert keyring.get_password("example.com", "alice") is None
+    assert keyring.get_password("example.com", "bob") == "two"
+
+
+def test_delete_password_of_the_last_username_removes_the_service(store: Path) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": "one"}, "example.org": {"bob": "two"}}})
+
+    SopsKeyring(fake).delete_password("example.com", "alice")
+
+    assert fake.documents[store] == {"example.org": {"bob": "two"}}
+
+
+@pytest.mark.parametrize(
+    ("service", "username"),
+    [("example.com", "bob"), ("example.org", "alice"), ("alice", "example.com")],
+)
+def test_delete_password_of_a_missing_entry_is_an_error(
+    store: Path, service: str, username: str
+) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": "s3cret"}}})
+
+    with pytest.raises(PasswordDeleteError, match="no such entry") as raised:
+        SopsKeyring(fake).delete_password(service, username)
+
+    assert isinstance(raised.value, SopsKeyringError)
+    assert f"service {service!r}, username {username!r}" in str(raised.value)
+    assert "s3cret" not in str(raised.value)
+    assert fake.documents[store] == {"example.com": {"alice": "s3cret"}}
+
+
+@pytest.mark.parametrize("relative", ["secrets.yaml", "missing-dir/secrets.yaml"])
+def test_delete_password_from_a_missing_store_is_an_error(tmp_path: Path, relative: str) -> None:
+    keyring = SopsKeyring(FakeSops()).with_properties(path=str(tmp_path / relative))
+
+    with pytest.raises(PasswordDeleteError, match="does not exist") as raised:
+        keyring.delete_password("example.com", "alice")
+
+    assert isinstance(raised.value, SopsKeyringError)
+    assert str(tmp_path / relative) in str(raised.value)
+
+
+@pytest.mark.parametrize("name", ["https://[::1]:8080", "100%", "%5B", string.punctuation])
+def test_delete_password_finds_any_name(store: Path, name: str) -> None:
+    keyring = SopsKeyring(FakeSops({store: {}}))
+    keyring.set_password(name, name, "s3cret")
+    keyring.set_password(name, "other", "kept")
+
+    keyring.delete_password(name, name)
+
+    assert keyring.get_password(name, name) is None
+    assert keyring.get_password(name, "other") == "kept"
+
+
+@pytest.mark.filterwarnings("ignore:Empty username:DeprecationWarning")
+def test_delete_password_of_an_empty_username(store: Path) -> None:
+    fake = FakeSops({store: {"example.com": {"": "one", "alice": "two"}}})
+
+    SopsKeyring(fake).delete_password("example.com", "")
+
+    assert fake.documents[store] == {"example.com": {"alice": "two"}}
+
+
+@pytest.mark.parametrize("value", [1234, None, ["hunter2"], {"x": "y"}])
+def test_delete_password_removes_a_value_that_is_not_a_string(store: Path, value: object) -> None:
+    fake = FakeSops({store: {"example.com": {"alice": value, "bob": "two"}}})
+
+    SopsKeyring(fake).delete_password("example.com", "alice")
+
+    assert fake.documents[store] == {"example.com": {"bob": "two"}}
+
+
+@pytest.mark.parametrize("entries", ["hunter2", ["alice"], None])
+def test_delete_password_from_a_service_that_is_not_a_map_is_an_error(
+    store: Path, entries: object
+) -> None:
+    fake = FakeSops({store: {"example.com": entries}})
+
+    with pytest.raises(PasswordDeleteError, match=r"service 'example\.com'") as raised:
+        SopsKeyring(fake).delete_password("example.com", "alice")
+
+    assert isinstance(raised.value.__cause__, StoreFormatError)
+    assert "hunter2" not in str(raised.value)
+    assert fake.documents[store] == {"example.com": entries}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        LockedError("no key can decrypt the store"),
+        IntegrityError("the store failed its integrity check"),
+        SopsError("sops exited with code 1"),
+    ],
+)
+def test_delete_password_raises_a_password_delete_error_when_sops_fails(
+    store: Path, failure: SopsKeyringError
+) -> None:
+    fake = FakeSops({store: DOCUMENT})
+    fake.failure = failure
+
+    with pytest.raises(PasswordDeleteError) as raised:
+        SopsKeyring(fake).delete_password("example.com", "alice")
+
+    assert isinstance(raised.value, SopsKeyringError)
+    assert raised.value.__cause__ is failure
+    message = str(raised.value)
+    assert "service 'example.com', username 'alice'" in message
+    assert str(failure) in message
+
+
+def test_delete_password_raises_a_configuration_error_unchanged(store: Path) -> None:
+    fake = FakeSops({store: DOCUMENT})
+    fake.failure = ConfigError("sops 3.10.0 is too old")
+
+    with pytest.raises(ConfigError, match="too old"):
+        SopsKeyring(fake).delete_password("example.com", "alice")
+
+
+def test_delete_password_reports_a_lock_file_it_cannot_open(store: Path) -> None:
+    lock = store.with_name(f"{store.name}.lock")
+    lock.mkdir()
+
+    with pytest.raises(PasswordDeleteError, match="cannot open the lock file") as raised:
+        SopsKeyring(FakeSops({store: DOCUMENT})).delete_password("example.com", "alice")
+
+    assert str(lock) in str(raised.value)
+
+
+def test_concurrent_deletes_and_sets_all_land(store: Path) -> None:
+    """Each delete checks and removes under the lock, so none undoes another write.
+
+    Without the lock, deletes that each see another username left would leave an empty
+    service, and a delete that sees the last username would remove one set meanwhile.
+    """
+    old = [f"old{number}" for number in range(4)]
+    new = [f"new{number}" for number in range(4)]
+    fake = FakeSops({store: {"example.com": {username: username for username in old}}})
+    fake.write_delay = 0.05
+    writers = [
+        threading.Thread(target=SopsKeyring(fake).delete_password, args=("example.com", name))
+        for name in old
+    ] + [
+        threading.Thread(target=SopsKeyring(fake).set_password, args=("example.com", name, name))
+        for name in new
+    ]
+
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    assert fake.documents[store] == {"example.com": {username: username for username in new}}
+
+
+def test_concurrent_deletes_of_every_username_remove_the_service(store: Path) -> None:
+    usernames = [f"user{number}" for number in range(4)]
+    fake = FakeSops({store: {"example.com": {name: name for name in usernames}, "other": {}}})
+    fake.write_delay = 0.05
+    writers = [
+        threading.Thread(target=SopsKeyring(fake).delete_password, args=("example.com", name))
+        for name in usernames
+    ]
+
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    assert fake.documents[store] == {"other": {}}
