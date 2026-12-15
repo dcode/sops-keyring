@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-SOPS = shutil.which("sops")
-AGE_KEYGEN = shutil.which("age-keygen")
+SOPS: str | None = shutil.which("sops")
+AGE_KEYGEN: str | None = shutil.which("age-keygen")
 
-requires_sops = pytest.mark.skipif(
+requires_sops: pytest.MarkDecorator = pytest.mark.skipif(
     SOPS is None or AGE_KEYGEN is None,
     reason="needs the sops and age programs (age-keygen) on PATH; install both for full coverage",
 )
@@ -19,7 +19,7 @@ requires_sops = pytest.mark.skipif(
 
 type MakeStore = Callable[[Path, dict[str, object]], Path]
 
-ANSWER_VERSION = 'if [ "$1" = --version ]; then echo "sops 3.13.3"; exit 0; fi'
+ANSWER_VERSION: str = 'if [ "$1" = --version ]; then echo "sops 3.13.3"; exit 0; fi'
 """Shell that answers the adapter's version check the way sops 3.13.3 does."""
 
 

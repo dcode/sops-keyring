@@ -9,7 +9,7 @@ import pytest
 
 from tests.conftest import MakeStore, requires_sops
 
-BACKEND = "sops_keyring.backend.SopsKeyring"
+BACKEND: str = "sops_keyring.backend.SopsKeyring"
 
 
 def run_keyring(

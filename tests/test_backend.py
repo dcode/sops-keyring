@@ -191,7 +191,7 @@ def test_get_password_raises_when_sops_cannot_read_the_store(
     assert raised.value is failure
 
 
-HARD_PASSWORD = " pä ss;\t$(word) \"'\n "  # noqa: S105 - a test value, not a credential
+HARD_PASSWORD: str = " pä ss;\t$(word) \"'\n "  # noqa: S105 - a test value, not a credential
 
 
 @pytest.mark.parametrize(
@@ -311,7 +311,7 @@ def test_a_hand_written_username_from_get_credential_can_be_looked_up_and_delete
     assert fake.documents[store] == {}
 
 
-NAME_ALPHABET = "%[a5B\t"
+NAME_ALPHABET: str = "%[a5B\t"
 """Characters whose mixes reach every case of the name codec: the marker, escapes and text."""
 
 

@@ -77,7 +77,9 @@ Last updated: 2026-12-15.
       value is not a map instead of replacing it or crashing sops (decision 8), and a sops
       crash (exit 2) never shows its Go stack trace. The design's exit-code mapping now
       matches the code: exit 2 is a generic error, never "store missing", and a test pins
-      that a `set` that exits 2 never creates a store
+      that a `set` that exits 2 never creates a store. Every module-level constant is
+      annotated, read-only parameters take `Mapping`, and each `Raises:` section names
+      every error
 
 ## Confirm against the real thing
 

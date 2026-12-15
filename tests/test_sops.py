@@ -20,7 +20,7 @@ from sops_keyring.errors import (
 from sops_keyring.sops import SubprocessSops
 from tests.conftest import MakeStore, make_age_key, requires_sops, write_program
 
-PASSWORD = "pä ss;\t$(word) \"'"  # noqa: S105 - a test value, not a credential
+PASSWORD: str = "pä ss;\t$(word) \"'"  # noqa: S105 - a test value, not a credential
 DOCUMENT: dict[str, object] = {
     "example.com": {"alice": PASSWORD, "": "empty username", "bob": ""},
     "example.org": {"carol": "three"},
@@ -37,7 +37,9 @@ def unset(sops: SubprocessSops, store: Path, keys: Sequence[str]) -> None:
     sops.unset_value(store, keys)
 
 
-each_write = pytest.mark.parametrize("write", [set_new, unset], ids=["set", "unset"])
+each_write: pytest.MarkDecorator = pytest.mark.parametrize(
+    "write", [set_new, unset], ids=["set", "unset"]
+)
 """Runs a test once for each operation that changes the store through a copy."""
 
 
@@ -398,7 +400,7 @@ def test_set_value_through_a_list_never_shows_the_stack_trace_of_sops_crashing(
     assert sorted(path.name for path in store_dir.iterdir()) == [".sops.yaml", store.name]
 
 
-PANIC = "echo 'panic: interface conversion' >&2; echo 'goroutine 1 [running]:' >&2; exit 2"
+PANIC: str = "echo 'panic: interface conversion' >&2; echo 'goroutine 1 [running]:' >&2; exit 2"
 """Shell that fails the way sops does when it crashes: a Go stack trace and exit code 2."""
 
 

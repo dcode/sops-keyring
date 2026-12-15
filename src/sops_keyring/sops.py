@@ -26,7 +26,7 @@ from sops_keyring.errors import (
 
 # Exit codes measured on sops 3.13.3 by the spike (#3); see DESIGN.md, "Spike: the sops command
 # line". 111 and 52 are defined by sops but no code path returns them.
-MISSING_EXIT_CODE = 100
+MISSING_EXIT_CODE: int = 100
 """`decrypt` of a file that does not exist."""
 
 LOCKED_EXIT_CODES: frozenset[int] = frozenset({128})
@@ -39,7 +39,7 @@ by hand in plain text)."""
 MINIMUM_VERSION: tuple[int, int, int] = (3, 11, 0)
 """The oldest sops with every feature the adapter uses: `set --value-stdin` arrived in 3.11.0."""
 
-VERSION_PATTERN = re.compile(r"sops (\d+)\.(\d+)\.(\d+)")
+VERSION_PATTERN: re.Pattern[str] = re.compile(r"sops (\d+)\.(\d+)\.(\d+)")
 """The first line of `sops --version`, such as `sops 3.13.3 (latest)`."""
 
 _checked_programs: set[str] = set()
@@ -72,6 +72,7 @@ class Sops(Protocol):
             The decrypted document.
 
         Raises:
+            ConfigError: The sops program cannot be run, or is older than 3.11.0.
             StoreMissingError: The store does not exist.
             LockedError: None of the store's keys is available.
             IntegrityError: The store failed sops's integrity check.

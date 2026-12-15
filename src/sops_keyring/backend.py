@@ -8,7 +8,7 @@ import math
 import os
 import re
 import shutil
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import override
@@ -31,13 +31,13 @@ from sops_keyring.sops import Sops, SubprocessSops
 STORE_SUFFIXES: frozenset[str] = frozenset({".yaml", ".yml", ".json"})
 """The store extensions sops reads as YAML or JSON, the formats that can nest."""
 
-PRIORITY_VARIABLE = "SOPS_KEYRING_PRIORITY"
+PRIORITY_VARIABLE: str = "SOPS_KEYRING_PRIORITY"
 """The environment variable that sets the backend's priority."""
 
-DEFAULT_PROGRAM = "sops"
+DEFAULT_PROGRAM: str = "sops"
 """The sops program, looked up on `PATH`, when `KEYRING_PROPERTY_SOPS` is not set."""
 
-DEFAULT_TIMEOUT = 60.0
+DEFAULT_TIMEOUT: float = 60.0
 """Seconds each sops call may take: generous, as a passphrase prompt may wait on a person."""
 
 
@@ -57,16 +57,16 @@ def parse_number(text: str | float) -> float:
     return number if math.isfinite(number) else math.nan
 
 
-MARKER = "%%"
+MARKER: str = "%%"
 """What a stored name starts with when it is escaped (decision 17)."""
 
-UNADDRESSABLE = re.compile(r"[\[\x00-\x1f\x7f]")
+UNADDRESSABLE: re.Pattern[str] = re.compile(r"[\[\x00-\x1f\x7f]")
 """The characters sops cannot address or keep in a name, so a name holding one is escaped."""
 
-ESCAPED = re.compile(r"[%\[\x00-\x1f\x7f]")
+ESCAPED: re.Pattern[str] = re.compile(r"[%\[\x00-\x1f\x7f]")
 """The characters an escaped name holds as `%XX` (decision 17)."""
 
-ESCAPE = re.compile(r"%(25|5B|[01][0-9A-F]|7F)")
+ESCAPE: re.Pattern[str] = re.compile(r"%(25|5B|[01][0-9A-F]|7F)")
 """An escape `stored_name` writes, with the character's hex code as its group."""
 
 
@@ -115,7 +115,7 @@ def given_name(stored: str) -> str:
     return name
 
 
-def password_of(entries: dict[str, object], stored: str, service: str, store: Path) -> str:
+def password_of(entries: Mapping[str, object], stored: str, service: str, store: Path) -> str:
     """Return the password a service's map holds for a username, checking that it is text.
 
     Args:
@@ -139,7 +139,9 @@ def password_of(entries: dict[str, object], stored: str, service: str, store: Pa
     return password
 
 
-def usernames(document: dict[str, object], service: str, store: Path) -> dict[str, object] | None:
+def usernames(
+    document: Mapping[str, object], service: str, store: Path
+) -> dict[str, object] | None:
     """Return the usernames a decrypted store holds for a service, each with its password.
 
     Args:
@@ -271,8 +273,8 @@ class SopsKeyring(KeyringBackend):
             The password, or `None` when the store has no such entry.
 
         Raises:
-            ConfigError: The store's extension is not one sops reads as YAML or JSON, or the
-                timeout is not a positive number.
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, the
+                timeout is not a positive number, or sops cannot be run or is too old.
             StoreFormatError: The service is not a map, or the password is not a string.
             LockedError: None of the store's keys is available (a `KeyringLocked`).
             IntegrityError: The store failed sops's integrity check.
@@ -298,8 +300,8 @@ class SopsKeyring(KeyringBackend):
             the service has no usernames.
 
         Raises:
-            ConfigError: The store's extension is not one sops reads as YAML or JSON, or the
-                timeout is not a positive number.
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, the
+                timeout is not a positive number, or sops cannot be run or is too old.
             StoreFormatError: The service is not a map, the password is not a string, or
                 the username read from the store starts with `%%` but is not escaped.
             LockedError: None of the store's keys is available (a `KeyringLocked`).
@@ -337,7 +339,8 @@ class SopsKeyring(KeyringBackend):
             the service does not exist.
 
         Raises:
-            ConfigError: The timeout is not a positive number.
+            ConfigError: The timeout is not a positive number, or sops cannot be run or is
+                too old.
             StoreFormatError: The service is not a map.
             LockedError: None of the store's keys is available (a `KeyringLocked`).
             IntegrityError: The store failed sops's integrity check.
