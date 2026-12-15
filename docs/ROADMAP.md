@@ -200,7 +200,5 @@ ready to start, and record any design decision in DESIGN.md.
 Decisions waiting on information or on the owner. Remove an entry once it is answered, and
 record the answer where it belongs (DESIGN.md or the code).
 
-- Does the owner accept the spike's change to decision 8 (`sops set` / `sops unset` on a
-  copy renamed into place instead of the decrypt-and-encrypt fallback) and the corrected
-  exit-code mapping? Raised on [#2](https://github.com/dcode/sops-keyring/issues/2). Names
-  containing `[` are settled: percent-encoded (decision 17).
+- None. The owner accepted the spike's changes to decision 8 and the exit-code mapping on
+  2026-12-15.

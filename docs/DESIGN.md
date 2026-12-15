@@ -238,7 +238,8 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    adapter's own, naming the store, the directory sops searched upward from, and both
    fixes. A store created by hand between the failed `sops set` and the rename is replaced;
    writers that use the lock cannot race this way.
-8. **Writes go through sops, on a copy renamed into place.** Setting uses
+8. **Writes go through sops, on a copy renamed into place** (accepted by the owner on
+   2026-12-15, after the spike). Setting uses
    `sops set --value-stdin`; deleting uses `sops unset --idempotent`, followed by unsetting
    the service when its last username is gone (sops leaves an empty `service: {}` map
    otherwise). sops does the decrypt, change and re-encrypt, so plaintext never exists
