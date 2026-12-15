@@ -20,6 +20,7 @@ Last updated: 2026-12-15.
       tracker (with `gh api` equivalents for cloud sessions), triage labels, domain docs
 - [x] Design interview; spec in DESIGN.md and published as
       [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2)
+- [x] Spec broken into six tickets, #3-#8, with blocking links
 
 ## Confirm against the real thing
 
@@ -30,23 +31,23 @@ environment. Give the exact command to run, and tick each one when it is checked
 
 ## Next up
 
-Rough order. Each item is one pull request or one focused commit. The design and every
-decision referred to here are in [DESIGN.md](DESIGN.md).
+Each item is one GitHub issue, a sub-issue of the spec
+[dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
+criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
+Items 1 and 2 can start now.
 
-1. Spike: probe the `sops` CLI with an age key for what decisions 7, 8 and 14 rely on:
-   `encrypt` from stdin with `--filename-override` (does `.sops.yaml` apply?),
-   `set --value-stdin` (atomic write? creates a missing service?), `unset --idempotent`, and
-   the exit codes for missing file, wrong key, tampered MAC and no creation rule. Set the
-   minimum sops version. Script under `scripts/`, commit prefix `spike:`, findings into
-   DESIGN.md "Further Notes".
-2. Errors and the `Sops` protocol with its in-process fake (decision 11, seam 1).
-3. Backend over the fake: get, set, delete, `get_credential`, path and priority resolution,
-   write locking; `keyring.testing.backend.BackendBasicTests` passing; `keyring.backends`
-   entry point.
-4. Subprocess adapter for the real `sops`, version check, exit-code mapping; adapter tests
-   with a throwaway age key (seam 2); CI installs `sops` and `age` on Linux and macOS.
-5. README: selecting the backend, `.sops.yaml` setup, environment variables, the
-   plaintext-names tradeoff.
+1. [#3](https://github.com/dcode/sops-keyring/issues/3) Spike: probe the sops command line
+   (settles decisions 8 and 14). Blocked by: none.
+2. [#4](https://github.com/dcode/sops-keyring/issues/4) Read a stored password end to end
+   (tracer bullet: backend, entry point, fake, adapter, CI with sops and age). Blocked by:
+   none.
+3. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
+   Blocked by: #3, #4.
+4. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
+   Blocked by: #3, #5.
+5. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
+6. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+   `keyring`'s conformance suite. Blocked by: #4, #6, #7.
 
 ## Later
 
