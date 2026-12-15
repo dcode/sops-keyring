@@ -158,31 +158,35 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   in-process fake; production uses the subprocess adapter. The key path the backend passes
   is already escaped (decision 17); the adapter refuses a key containing `[` rather than let
   sops address a different path.
-- **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a shell),
-  the full inherited environment, secrets on stdin, and a timeout. It maps sops's exit codes
-  onto the package's errors, as measured by the spike (#3) on sops 3.13.3: 100 from
-  `decrypt` (2 from `set`/`unset`) to "store missing"; 128 (no key could decrypt the data
-  key) to locked; 51 (MAC wrong or missing) and 25 (a value fails to decrypt) to an
-  integrity error; exit 1 whose message says "no matching creation rules" or "config file
-  not found" to "no creation rule"; anything else to a generic sops error carrying sops's
-  own message. The first draft named 2, 111 and 52 instead, but `decrypt` reports a missing
-  file as 100 and 3.13.3 never returns 111 or 52. sops's messages name keys, not values,
-  with two exceptions the spike found: exit 25 quotes a plaintext value a person added by
-  hand, and a store that is not valid YAML or JSON (exit 1) quotes the offending text,
-  whichever command read it; and a crash (a Go panic, exit 2) prints a stack trace. The
-  adapter therefore writes its own message, naming the store and the exit code, for exits
-  1, 2 and 25, and passes sops's message through for the others,
-  except from `create`, whose input is all plaintext: there it withholds sops's message for
-  every exit (for example, `encrypt` reports input it cannot parse with exit 2 and quotes it).
-  On first use in a process (by any operation, read or write) it runs
-  `sops --version --disable-version-check` and checks the first line against the minimum;
-  a pass is remembered per program for the life of the process, and output it cannot parse
-  (or a failed run, as from a sops too old to know the flag) is a configuration error that
-  names the minimum, like a version that is too old. `decrypt` asks sops for JSON (`--output-type json`)
-  whatever the store's format, so the standard library parses it and the package needs no
-  YAML library; sops keeps the file's order. Before running sops, `decrypt` checks that the
-  store exists, because the store's directory must exist to be sops's working directory
-  (decision 16); exit 100 still covers a store removed in between.
+- **Subprocess adapter.** Runs the `sops` program with a fixed argument list (never a
+  shell), the full inherited environment, secrets on stdin, and a timeout. It maps sops's
+  exit codes onto the package's errors, as measured by the spike (#3) on sops 3.13.3: 100 to
+  "store missing"; 128 (no key could decrypt the data key) to locked; 51 (MAC wrong or
+  missing) and 25 (a value fails to decrypt) to an integrity error; exit 1 whose message
+  says "no matching creation rules" or "config file not found" to "no creation rule";
+  anything else, 2 included, to a generic sops error. Only `decrypt` exits 100 for a missing
+  file. `set` and `unset` exit 2 for one, but 2 is also what sops exits with when it crashes
+  (a Go panic), so it is never read as "store missing": that would let `set_password` create
+  a new store over one that exists (a test pins this; corrected after the code review, as
+  this paragraph used to say 2 meant missing). Instead, `decrypt`, `set` and `unset` check
+  that the store exists before running sops, and report a missing store themselves; the
+  store's directory must exist anyway to be sops's working directory (decision 16), and exit
+  100 still covers a store removed in between. The first draft named 2, 111 and 52, but
+  `decrypt` reports a missing file as 100 and 3.13.3 never returns 111 or 52. sops's
+  messages name keys, not values, with two exceptions the spike found: exit 25 quotes a
+  plaintext value a person added by hand, and a store that is not valid YAML or JSON (exit
+  1) quotes the offending text, whichever command read it; and a crash (exit 2) prints a Go
+  stack trace. The adapter therefore writes its own message, naming the store and the exit
+  code, for exits 1, 2 and 25, and passes sops's message through for the others, except from
+  `create`, whose input is all plaintext: there it withholds sops's message for every exit
+  (for example, `encrypt` reports input it cannot parse with exit 2 and quotes it). On first
+  use in a process (by any operation, read or write) it runs `sops --version
+  --disable-version-check` and checks the first line against the minimum; a pass is
+  remembered per program for the life of the process, and output it cannot parse (or a
+  failed run, as from a sops too old to know the flag) is a configuration error that names
+  the minimum, like a version that is too old. `decrypt` asks sops for JSON (`--output-type
+  json`) whatever the store's format, so the standard library parses it and the package
+  needs no YAML library; sops keeps the file's order.
 - **Registration.** A `keyring.backends` entry point makes `keyring` load the backend.
 
 ### Decisions

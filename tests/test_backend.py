@@ -493,6 +493,30 @@ def test_set_password_raises_a_configuration_error_unchanged(store: Path) -> Non
         SopsKeyring(fake).set_password("example.com", "alice", "hunter2")
 
 
+def test_set_password_never_creates_the_store_when_sops_set_exits_2(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exit 2 is also a crash of sops, so it must never read as a missing store."""
+    calls = tmp_path / "calls"
+    program = write_program(
+        tmp_path / "fake-sops",
+        f'echo "$1" >> "{calls}"\n'
+        'case "$1" in\n'
+        "  decrypt) echo '{}' ;;\n"
+        "  set) echo 'panic: interface conversion' >&2; exit 2 ;;\n"
+        "  *) echo replaced ;;\n"
+        "esac",
+    )
+    monkeypatch.setenv("KEYRING_PROPERTY_SOPS", str(program))
+    store.write_text("before\n")
+
+    with pytest.raises(PasswordSetError, match="exit code 2"):
+        SopsKeyring().set_password("example.com", "alice", "hunter2")
+
+    assert calls.read_text().splitlines() == ["decrypt", "set"]
+    assert store.read_text() == "before\n"
+
+
 def test_priority_is_zero_by_default(program: Path) -> None:
     assert SopsKeyring.priority == 0
 

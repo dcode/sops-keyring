@@ -75,7 +75,9 @@ Last updated: 2026-12-15.
       `bob%40example.com`) reads, changes, deletes and round-trips through
       `get_credential` as written (decision 17 rewritten). A set refuses a service whose
       value is not a map instead of replacing it or crashing sops (decision 8), and a sops
-      crash (exit 2) never shows its Go stack trace
+      crash (exit 2) never shows its Go stack trace. The design's exit-code mapping now
+      matches the code: exit 2 is a generic error, never "store missing", and a test pins
+      that a `set` that exits 2 never creates a store
 
 ## Confirm against the real thing
 
