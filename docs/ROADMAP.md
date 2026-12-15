@@ -8,8 +8,9 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** project scaffolded; design settled in DESIGN.md; sops spike (#3) done; no
-  features yet.
+- **State:** reading works end to end (#4): select the backend and `keyring get` returns a
+  password from a store made by hand with `sops`. Writing (`keyring set`) is not supported
+  yet and raises `PasswordSetError`.
 - **Tests:** passing, 100% branch coverage. All hooks clean.
 - **Next action:** the first item under "Next up".
 
@@ -28,6 +29,11 @@ Last updated: 2026-12-15.
       (decision 8); names containing `[` are percent-encoded (decision 17); minimum sops 3.11.0 (decision
       14); exit-code mapping corrected (100 store missing, 25 integrity; 111 and 52 never
       returned). Findings in DESIGN.md, "Further Notes"
+- [x] [#4](https://github.com/dcode/sops-keyring/issues/4) Read a stored password end to
+      end: `sops_keyring.backend.SopsKeyring` with its `keyring.backends` entry point,
+      `priority` (decision 3), store path and format (decisions 4 and 6), the `Sops`
+      protocol (`decrypt` only) with an in-process fake in `tests/fakes.py`, the subprocess
+      adapter in `sops_keyring.sops` with the spike's exit codes
 
 ## Confirm against the real thing
 
@@ -41,17 +47,14 @@ environment. Give the exact command to run, and tick each one when it is checked
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Item 1 can start now; the spike (#3) that items 2 and 3 also waited on is done.
+Item 1 can start now: #3 and #4, which it waited on, are done.
 
-1. [#4](https://github.com/dcode/sops-keyring/issues/4) Read a stored password end to end
-   (tracer bullet: backend, entry point, fake, adapter, CI with sops and age). Blocked by:
-   none.
-2. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
+1. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
    Blocked by: #3, #4.
-3. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
+2. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
    Blocked by: #3, #5.
-4. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
-5. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
+3. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.
+4. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
    `keyring`'s conformance suite. Blocked by: #4, #6, #7.
 
 ## Later

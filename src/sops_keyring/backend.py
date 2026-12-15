@@ -1,0 +1,195 @@
+"""The `keyring` backend that keeps passwords in a sops-encrypted store.
+
+Select it with `PYTHON_KEYRING_BACKEND=sops_keyring.backend.SopsKeyring`.
+"""
+
+import math
+import os
+import shutil
+from pathlib import Path
+from typing import override
+
+from keyring.backend import KeyringBackend
+from keyring.compat import properties
+
+from sops_keyring.errors import (
+    ConfigError,
+    StoreFormatError,
+    StoreMissingError,
+    UnavailableError,
+    WriteError,
+)
+from sops_keyring.sops import Sops, SubprocessSops
+
+STORE_SUFFIXES: frozenset[str] = frozenset({".yaml", ".yml", ".json"})
+"""The store extensions sops reads as YAML or JSON, the formats that can nest."""
+
+PRIORITY_VARIABLE = "SOPS_KEYRING_PRIORITY"
+"""The environment variable that sets the backend's priority."""
+
+DEFAULT_PROGRAM = "sops"
+"""The sops program, looked up on `PATH`, when `KEYRING_PROPERTY_SOPS` is not set."""
+
+DEFAULT_TIMEOUT = 60.0
+"""Seconds each sops call may take: generous, as a passphrase prompt may wait on a person."""
+
+
+def parse_number(text: str | float) -> float:
+    """Return `text` as a finite number, or NaN when it is not one.
+
+    Args:
+        text: A number, or the text of one.
+
+    Returns:
+        The number, or NaN for text that is not a finite number (including "nan" and "inf").
+    """
+    try:
+        number = float(text)
+    except ValueError:
+        return math.nan
+    return number if math.isfinite(number) else math.nan
+
+
+def default_store() -> Path:
+    """Return the store's default path, following the XDG base directory spec.
+
+    Returns:
+        `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or the same under `~/.config` when
+        `XDG_CONFIG_HOME` is unset, empty or relative.
+    """
+    config_home = os.environ.get("XDG_CONFIG_HOME", "")
+    # The spec says to ignore a relative value, as well as an empty one.
+    base = Path(config_home) if os.path.isabs(config_home) else Path.home() / ".config"
+    return base / "sops-keyring" / "secrets.sops.yaml"
+
+
+class SopsKeyring(KeyringBackend):
+    """A `keyring` backend whose store is one sops-encrypted file.
+
+    The store maps each service to its usernames, and each username to its password.
+
+    `keyring` sets the attributes below from `KEYRING_PROPERTY_<NAME>` environment variables
+    (`KEYRING_PROPERTY_PATH` and so on), so they arrive as text.
+
+    Attributes:
+        path: The store's path; by default `secrets.sops.yaml` under
+            `$XDG_CONFIG_HOME/sops-keyring` or `~/.config/sops-keyring`.
+        sops: The sops program: a path, or a name looked up on `PATH`.
+        timeout: Seconds each sops call may take.
+    """
+
+    path: str | None = None
+    sops: str = DEFAULT_PROGRAM
+    timeout: str | float = DEFAULT_TIMEOUT
+
+    def __init__(self, runner: Sops | None = None) -> None:
+        """Create the backend.
+
+        Args:
+            runner: How to run sops. By default, the `sops` program as the attributes say.
+        """
+        super().__init__()
+        self._runner = runner
+
+    @properties.classproperty
+    def priority(cls) -> float:
+        """How `keyring` ranks this backend: 0 unless `SOPS_KEYRING_PRIORITY` says otherwise.
+
+        At 0 the backend stays out of `keyring`'s default chain; it is used only when selected.
+        This looks the program up on `PATH` and never starts a process.
+
+        Raises:
+            UnavailableError: The platform is not POSIX, sops cannot be found, or
+                `SOPS_KEYRING_PRIORITY` is not a number. `keyring` then skips the backend.
+        """
+        if os.name != "posix":
+            raise UnavailableError("sops-keyring runs only on Linux and macOS")
+        # Instance properties are not set yet here, so read the variable keyring would use.
+        program = os.environ.get("KEYRING_PROPERTY_SOPS", DEFAULT_PROGRAM)
+        if shutil.which(program) is None:
+            raise UnavailableError(f"the sops program {program!r} was not found")
+        text = os.environ.get(PRIORITY_VARIABLE, "0")
+        priority = parse_number(text)
+        if math.isnan(priority):
+            raise UnavailableError(f"{PRIORITY_VARIABLE} must be a number, not {text!r}")
+        return priority
+
+    @override
+    def get_password(self, service: str, username: str) -> str | None:
+        """Return the password stored for `username` under `service`.
+
+        Args:
+            service: The service name.
+            username: The username.
+
+        Returns:
+            The password, or `None` when the store has no such entry.
+
+        Raises:
+            ConfigError: The store's extension is not one sops reads as YAML or JSON, or the
+                timeout is not a positive number.
+            StoreFormatError: The service is not a map, or the password is not a string.
+            LockedError: None of the store's keys is available (a `KeyringLocked`).
+            IntegrityError: The store failed sops's integrity check.
+            SopsError: sops failed for another reason, or did not finish in time.
+        """
+        store = self._store()
+        try:
+            document = self._sops().decrypt(store)
+        except StoreMissingError:
+            return None
+        if service not in document:
+            return None
+        entries = document[service]
+        if not isinstance(entries, dict):
+            raise StoreFormatError(
+                f"service {service!r} in the store {store} is not a map of usernames to passwords"
+            )
+        if username not in entries:
+            return None
+        password = entries[username]
+        if not isinstance(password, str):
+            raise StoreFormatError(
+                f"the password for service {service!r}, username {username!r} in the store "
+                f"{store} is not a string"
+            )
+        return password
+
+    def _sops(self) -> Sops:
+        """Return the runner given at creation, or one for the sops program.
+
+        Raises:
+            ConfigError: The timeout is not a positive number.
+        """
+        if self._runner is not None:
+            return self._runner
+        timeout = parse_number(self.timeout)
+        if not timeout > 0:
+            raise ConfigError(
+                "KEYRING_PROPERTY_TIMEOUT must be a positive number of seconds, "
+                f"not {self.timeout!r}"
+            )
+        return SubprocessSops(program=self.sops, timeout=timeout)
+
+    def _store(self) -> Path:
+        """Return the store's absolute path, checking that sops can hold the layout in it.
+
+        Raises:
+            ConfigError: The store's extension is not one of `STORE_SUFFIXES`.
+        """
+        store = Path(self.path).expanduser().absolute() if self.path else default_store()
+        if store.suffix not in STORE_SUFFIXES:
+            raise ConfigError(
+                f"the store {store} must end in .yaml, .yml or .json: sops cannot keep "
+                "services, usernames and passwords in other formats"
+            )
+        return store
+
+    @override
+    def set_password(self, service: str, username: str, password: str) -> None:
+        """Not supported yet.
+
+        Raises:
+            WriteError: Always.
+        """
+        raise WriteError("sops-keyring cannot store passwords yet")

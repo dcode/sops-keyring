@@ -1,20 +1,114 @@
 # sops-keyring
 
-A keyring backend that stores secrets in sops-encrypted files, using any key backend sops supports.
+A `keyring` backend that keeps passwords in one [sops](https://github.com/getsops/sops)-encrypted
+file, the **store**. Any key source sops supports (age, PGP, AWS KMS, GCP KMS, Azure Key Vault,
+HashiCorp Vault) protects it; the backend runs the `sops` program and never handles keys itself.
 
-## Quickstart
+**Status:** reading works (`keyring get`, `keyring.get_password`). Storing and deleting
+passwords are not supported yet, so for now make the store by hand with `sops`, as below.
+Linux and macOS only.
+
+## Requirements
+
+- Python 3.14 or newer.
+- The [`sops`](https://github.com/getsops/sops) program, on `PATH` or named by
+  `KEYRING_PROPERTY_SOPS`, and whatever key source your store uses (for example
+  [age](https://github.com/FiloSottile/age)).
+
+## The store
+
+The store maps each service to its usernames, and each username to its password:
+
+```yaml
+example.com:
+  alice: correct horse battery staple
+  bob: hunter2
+pypi.org:
+  __token__: <your-pypi-token>
+```
+
+It is YAML when its name ends in `.yaml` or `.yml`, and JSON when it ends in `.json`; any
+other name is a configuration error. Every password must be a string.
+
+**Service names and usernames are visible in the store.** sops encrypts values, not map
+keys, so anyone who can read the file (or its git history) sees which services and
+usernames it holds, but not the passwords.
+
+The store is `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, or
+`~/.config/sops-keyring/secrets.sops.yaml` when `XDG_CONFIG_HOME` is not set. Make it with
+`sops`, from the store's directory so that the `.sops.yaml` there chooses the keys:
 
 ```bash
-git clone https://github.com/dcode/sops-keyring.git
+mkdir -p ~/.config/sops-keyring && cd ~/.config/sops-keyring
 ```
 
 ```bash
-cd sops-keyring && uv sync
+printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y ~/.config/sops/age/keys.txt)" > .sops.yaml
 ```
 
-```python
-import sops_keyring
+```bash
+sops edit secrets.sops.yaml
 ```
+
+The backend runs every sops command from the store's directory, so a `.sops.yaml` there (or in
+a parent, such as your dotfiles repository) applies, and one in whatever project calls
+`keyring` does not.
+
+## Selecting the backend
+
+Installing the package changes nothing: the backend's priority is 0, which keeps it out of
+`keyring`'s automatic choice. Select it for one shell:
+
+```bash
+export PYTHON_KEYRING_BACKEND=sops_keyring.backend.SopsKeyring
+```
+
+or for every program, in `keyringrc.cfg` (`keyring diagnose` prints where that file lives):
+
+```ini
+[backend]
+default-keyring = sops_keyring.backend.SopsKeyring
+```
+
+Then any tool built on `keyring` reads from the store:
+
+```bash
+keyring get example.com alice
+```
+
+`keyring get` prints nothing (and exits 1) when the store has no such service or username.
+`keyring --list-backends` lists the backend as `sops_keyring.backend.SopsKeyring` with its
+priority; it is missing from the list when `sops` cannot be found.
+
+To have `keyring` ask the store alongside your OS keychain without selecting it, set
+`SOPS_KEYRING_PRIORITY` above 0. The OS keychains report about 5: a lower value makes the
+store a fallback, a higher one makes it take every write.
+
+## Settings
+
+All are environment variables. `KEYRING_PROPERTY_*` is `keyring`'s own mechanism for
+backend settings.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KEYRING_PROPERTY_PATH` | `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, else under `~/.config` | The store. `~` is expanded; a relative path is taken from the working directory. |
+| `KEYRING_PROPERTY_SOPS` | `sops` on `PATH` | The sops program. |
+| `KEYRING_PROPERTY_TIMEOUT` | `60` | Seconds each sops call may take. Raise it if decryption waits on a PGP passphrase or a hardware key. |
+| `SOPS_KEYRING_PRIORITY` | `0` | The backend's priority in `keyring`. Must be a number. |
+
+sops runs with your full environment, so it finds your keys exactly as it does on the
+command line (`SOPS_AGE_KEY_FILE`, `AWS_PROFILE`, Vault and GPG settings, and so on).
+
+## Errors
+
+Every error is a `sops_keyring.errors.SopsKeyringError` and also the matching `keyring`
+error, so code written for any backend handles it:
+
+- No key can decrypt the store: `LockedError`, a `keyring.errors.KeyringLocked`.
+- The store fails sops's integrity check (tampered or corrupted): `IntegrityError`.
+- A bad setting, or a store whose layout is wrong: `ConfigError` or `StoreFormatError`.
+
+All of them are a `keyring.errors.KeyringError`. No message contains a password.
 
 ## Design and roadmap
 
@@ -31,7 +125,9 @@ uv run pre-commit install
 ```
 
 The hooks lint and format Python (ruff), Markdown (rumdl) and TOML (taplo), and type-check
-with ty. To run everything by hand:
+with ty. The tests that run the real `sops` need `sops` and `age` (with `age-keygen`) on
+`PATH`; without them they are skipped and coverage falls short of 100%. To run everything by
+hand:
 
 ```bash
 uv run pre-commit run --all-files

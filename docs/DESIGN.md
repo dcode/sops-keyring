@@ -169,7 +169,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   whichever command read it. The adapter therefore writes its own message, naming the store
   and the exit code, for exits 1 and 25, and passes sops's message through for the others.
   On first use in a process it runs `sops --version --disable-version-check` and checks the
-  first line against the minimum.
+  first line against the minimum. `decrypt` asks sops for JSON (`--output-type json`)
+  whatever the store's format, so the standard library parses it and the package needs no
+  YAML library; sops keeps the file's order. Before running sops, `decrypt` checks that the
+  store exists, because the store's directory must exist to be sops's working directory
+  (decision 16); exit 100 still covers a store removed in between.
 - **Registration.** A `keyring.backends` entry point makes `keyring` load the backend.
 
 ### Decisions
@@ -190,14 +194,19 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    looks up the program on `PATH`; it never starts a process.
 4. **One store, `service → username → password`.** The store's format follows its extension:
    `.yaml`/`.yml` or `.json`. Other extensions are rejected with a configuration error,
-   because dotenv and ini cannot nest. A value that is not a string is an error naming the
-   service and username. The store belongs to the backend entirely.
+   because dotenv and ini cannot nest. The extension is matched case-sensitively, as sops
+   matches it to pick the format (`.YAML` would be read as binary). A value that is not a
+   string is an error naming the service and username, and so is a service whose value is
+   not a map. The store belongs to the backend entirely.
 5. **Service and username are visible in the store.** sops encrypts values, not map keys.
    This is normal for sops, keeps diffs reviewable and allows listing; it is documented in
    the README. Hashing the names was rejected: it costs readability and listing for little.
 6. **Store location.** `KEYRING_PROPERTY_PATH` (set through `keyring`'s own property
    mechanism), else `$XDG_CONFIG_HOME/sops-keyring/secrets.sops.yaml`, else
-   `~/.config/sops-keyring/secrets.sops.yaml`, on Linux and macOS alike.
+   `~/.config/sops-keyring/secrets.sops.yaml`, on Linux and macOS alike. A relative
+   `KEYRING_PROPERTY_PATH` is taken from the caller's working directory and `~` in it is
+   expanded; an empty or relative `XDG_CONFIG_HOME` is ignored, as the XDG base directory
+   spec says.
 7. **Creating the store.** The first `set_password` against a missing store creates it with
    `sops encrypt --filename-override <store>`, reading the document from stdin, so
    `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary file
@@ -237,8 +246,12 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     keys unavailable → `KeyringLocked`; a failed write → `PasswordSetError`; deleting a
     missing entry → `PasswordDeleteError`; configuration (bad extension, no creation rule,
     sops missing or too old, invalid priority) and integrity failures → `KeyringError`. A
-    missing entry on read returns `None`, as `keyring` expects. No message contains a value
-    from the store.
+    missing entry on read returns `None`, as `keyring` expects, and so does a read from a
+    store that does not exist yet (it holds no entries). `priority`'s failures (not POSIX,
+    sops not found, invalid priority) raise `UnavailableError`, a configuration error that
+    is also a `RuntimeError`, which is what `keyring` needs to skip the backend. A store
+    without the layout of decision 4 raises `StoreFormatError` (a `KeyringError`). No
+    message contains a value from the store.
 12. **No cache.** Every call runs sops, so a store changed by `git pull` or another process is
     seen immediately and decrypted values do not linger. The cost is one sops process per
     call; a cache can come later if that proves too slow.
@@ -259,8 +272,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     starts at the store (its folder, a dotfiles repository root, `~/.sops.yaml`) and a
     `.sops.yaml` in the caller's project can never choose the keys for the user's store.
     `SOPS_CONFIG` and the recipient variables (`SOPS_AGE_RECIPIENTS`, `SOPS_PGP_FP`,
-    `SOPS_KMS_ARN` and the rest) keep working through the inherited environment. Only creating
-    the store needs any of this: an existing store lists its keys in its own metadata. There
+    `SOPS_KMS_ARN` and the rest) keep working through the inherited environment. Creating the
+    store is what needs this most, since an existing store lists its keys in its own
+    metadata; but `sops decrypt` also reads `.sops.yaml` from its working directory and fails
+    (exit 1) on one that does not parse, so this also keeps a broken `.sops.yaml` in the
+    caller's project from breaking reads (found while building #4). There
     is no `init` command in version 1; the README shows a minimal `.sops.yaml` and the
     recipient-variable alternative, and the "no creation rule" error names the store, says
     where sops searched and suggests both.
@@ -308,7 +324,15 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   a temporary directory, these tests cover the exact command lines, the exit-code mapping
   (missing file, wrong key, tampered MAC, no creation rule), the version check, that no
   plaintext file appears, and an end-to-end round trip. They are skipped with a reason when
-  `sops` or `age` is not installed.
+  `sops` or `age` is not installed. What sops cannot be made to do on cue (an exit code
+  such as 100 for a store removed mid-call, a call that hangs) and how the adapter runs the
+  program (working directory, inherited environment, arguments, timeout) are tested with a
+  small shell script standing in for sops, named through `KEYRING_PROPERTY_SOPS`; those
+  tests need neither sops nor age.
+- **End to end.** A few tests run the real `keyring` command (`python -m keyring`) in a
+  fresh interpreter with `PYTHON_KEYRING_BACKEND` set, against a store made with the real
+  sops: `keyring get`, a missing entry, and `--list-backends`, which also proves the entry
+  point is installed.
 - **Prior art.** `keyring` ships `keyring.testing.backend.BackendBasicTests`, a conformance
   suite for backends. It runs against the backend at both seams; it is the one place where
   tests use a class, because the suite is written that way. The project's own tests are

@@ -6,7 +6,13 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "keyring>=25.7.0",
+]
+
+# keyring imports this module to find the backend; importing it starts no process.
+[project.entry-points."keyring.backends"]
+sops-keyring = "sops_keyring.backend"
 
 [dependency-groups]
 dev = [
