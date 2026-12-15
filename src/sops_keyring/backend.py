@@ -119,6 +119,38 @@ def default_store() -> Path:
     return base / "sops-keyring" / "secrets.sops.yaml"
 
 
+def entry_name(service: str, username: str) -> str:
+    """Return how messages name an entry: its service and username, as a caller gave them."""
+    return f"service {service!r}, username {username!r}"
+
+
+@contextmanager
+def failing_as(error: type[WriteError] | type[DeleteError], failure: str) -> Generator[None]:
+    """Raise every failure of a write as the error its caller expects (decision 11).
+
+    Configuration errors, and `error` itself, pass through unchanged: they are not a failure
+    of this write. Any other `SopsKeyringError` becomes `error`, with a message that starts
+    with `failure` and the failure as its `__cause__`.
+
+    Args:
+        error: `WriteError` for a set, `DeleteError` for a delete.
+        failure: What could not be done, such as "cannot store the password for ...".
+
+    Raises:
+        WriteError: The block failed, when `error` is `WriteError`.
+        DeleteError: The block failed, when `error` is `DeleteError`.
+        ConfigError: The block raised it.
+    """
+    try:
+        yield
+    except ConfigError:
+        raise
+    except SopsKeyringError as cause:
+        if isinstance(cause, error):
+            raise
+        raise error(f"{failure}: {cause}") from cause
+
+
 @contextmanager
 def write_lock(store: Path) -> Generator[None]:
     """Hold an exclusive lock on the store's lock file, `<store>.lock` beside it.
@@ -345,17 +377,16 @@ class SopsKeyring(KeyringBackend):
         """
         store = self._store()
         runner = self._sops()
-        entry = f"service {service!r}, username {username!r}"
-        try:
-            # Only the directory the store goes in is private; parents get the usual mode.
-            store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        except OSError as error:
-            raise WriteError(
-                f"cannot store the password for {entry}: cannot create the directory "
-                f"{store.parent}: {error.strerror}"
-            ) from None
-        keys = (stored_name(service), stored_name(username))
-        try:
+        failure = f"cannot store the password for {entry_name(service, username)}"
+        with failing_as(WriteError, failure):
+            try:
+                # Only the directory the store goes in is private; parents get the usual mode.
+                store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError as error:
+                raise WriteError(
+                    f"{failure}: cannot create the directory {store.parent}: {error.strerror}"
+                ) from None
+            keys = (stored_name(service), stored_name(username))
             # The lock covers creation too, so two first writes cannot both create the store.
             with write_lock(store):
                 try:
@@ -366,10 +397,6 @@ class SopsKeyring(KeyringBackend):
                     # `sops set` would replace a service that is not a map, or crash on a list.
                     entries_of(document, service, store)
                     runner.set_value(store, keys, password)
-        except ConfigError, WriteError:
-            raise
-        except SopsKeyringError as error:
-            raise WriteError(f"cannot store the password for {entry}: {error}") from error
 
     @override
     def delete_password(self, service: str, username: str) -> None:
@@ -386,28 +413,23 @@ class SopsKeyring(KeyringBackend):
         Raises:
             ConfigError: The store's extension is not one sops reads as YAML or JSON, the
                 timeout is not a positive number, or sops cannot be run or is too old.
-            DeleteError: The store has no such entry, the store does not exist, or sops could
-                not read or change it (a `PasswordDeleteError`). The error behind it, if any,
-                is its `__cause__`.
+            DeleteError: The store has no such entry, the service is not a map, the store
+                does not exist, or sops could not read or change it (a
+                `PasswordDeleteError`). The error behind it, if any, is its `__cause__`.
         """
         store = self._store()
         runner = self._sops()
-        entry = f"service {service!r}, username {username!r}"
-        try:
-            with write_lock(store):
-                entries = entries_of(runner.decrypt(store), service, store)
-                if entries is None or stored_name(username) not in entries:
-                    raise DeleteError(f"cannot delete the password for {entry}: no such entry")
-                if len(entries) == 1:
-                    # sops would leave the service as an empty map; removing it takes one run.
-                    runner.unset_value(store, (stored_name(service),))
-                else:
-                    runner.unset_value(store, (stored_name(service), stored_name(username)))
-        except StoreMissingError:
-            raise DeleteError(
-                f"cannot delete the password for {entry}: the store {store} does not exist"
-            ) from None
-        except ConfigError, DeleteError:
-            raise
-        except SopsKeyringError as error:
-            raise DeleteError(f"cannot delete the password for {entry}: {error}") from error
+        failure = f"cannot delete the password for {entry_name(service, username)}"
+        with failing_as(DeleteError, failure):
+            try:
+                with write_lock(store):
+                    entries = entries_of(runner.decrypt(store), service, store)
+                    if entries is None or stored_name(username) not in entries:
+                        raise DeleteError(f"{failure}: no such entry")
+                    if len(entries) == 1:
+                        # sops would leave the service as an empty map; one run removes it.
+                        runner.unset_value(store, (stored_name(service),))
+                    else:
+                        runner.unset_value(store, (stored_name(service), stored_name(username)))
+            except StoreMissingError:
+                raise DeleteError(f"{failure}: the store {store} does not exist") from None

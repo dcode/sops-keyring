@@ -79,7 +79,8 @@ Last updated: 2026-12-15.
       matches the code: exit 2 is a generic error, never "store missing", and a test pins
       that a `set` that exits 2 never creates a store. Every module-level constant is
       annotated, read-only parameters take `Mapping`, and each `Raises:` section names
-      every error. The name codec is its own module, `sops_keyring.names`
+      every error. The name codec is its own module, `sops_keyring.names`, and set and
+      delete share one helper that wraps their failures
 
 ## Confirm against the real thing
 
