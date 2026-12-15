@@ -54,6 +54,8 @@ Ideas with enough shape to keep, not yet scheduled. Move an item to "Next up" wh
 ready to start, and record any design decision in DESIGN.md.
 
 - A `sops-keyring list` command (or similar) to show services and usernames.
+- A `sops-keyring init` command that writes a `.sops.yaml` creation rule for a given key
+  beside the store (decision 16).
 - A "root key path" setting, to keep the passwords inside an existing sops file.
 - A short-lived cache of the decrypted store, if one sops process per call is too slow.
 - Windows support with a cross-platform lock.
@@ -63,4 +65,4 @@ ready to start, and record any design decision in DESIGN.md.
 Decisions waiting on information or on the owner. Remove an entry once it is answered, and
 record the answer where it belongs (DESIGN.md or the code).
 
-- None. The design interview settled the questions; answers are DESIGN.md decisions 1-15.
+- None. The design interview settled the questions; answers are DESIGN.md decisions 1-16.

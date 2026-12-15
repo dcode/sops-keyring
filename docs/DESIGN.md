@@ -193,7 +193,8 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
    `sops encrypt --filename-override <store>`, reading the document from stdin, so
    `.sops.yaml` creation rules choose the keys. The encrypted output goes to a temporary file
    in the same directory and is renamed into place. No rule matching is a configuration
-   error. The backend passes no key options of its own.
+   error. The backend passes no key options of its own. Where sops looks for `.sops.yaml` is
+   decision 16.
 8. **Writes go through sops.** Setting uses `sops set --value-stdin`; deleting uses
    `sops unset --idempotent`, followed by unsetting the service when its last username is
    gone. sops does the decrypt, change and re-encrypt, so plaintext never exists outside the
@@ -225,6 +226,18 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     because a PGP or hardware-key prompt may be waiting on a person;
     `KEYRING_PROPERTY_TIMEOUT` changes it. `KEYRING_PROPERTY_SOPS` names the program (default
     `sops`, found on `PATH`).
+16. **sops runs from the store's directory.** sops looks for `.sops.yaml` starting from its
+    working directory and moving up through the parents, not from the file it encrypts. The
+    backend runs inside whatever program calls `keyring`, from wherever that program is, so
+    every sops call sets its working directory to the store's directory. The search then
+    starts at the store (its folder, a dotfiles repository root, `~/.sops.yaml`) and a
+    `.sops.yaml` in the caller's project can never choose the keys for the user's store.
+    `SOPS_CONFIG` and the recipient variables (`SOPS_AGE_RECIPIENTS`, `SOPS_PGP_FP`,
+    `SOPS_KMS_ARN` and the rest) keep working through the inherited environment. Only creating
+    the store needs any of this: an existing store lists its keys in its own metadata. There
+    is no `init` command in version 1; the README shows a minimal `.sops.yaml` and the
+    recipient-variable alternative, and the "no creation rule" error names the store, says
+    where sops searched and suggests both.
 
 ### Tooling and code style
 
@@ -296,5 +309,9 @@ What this project deliberately does not do, each with the reason.
   missing key; `encrypt` and `decrypt` take `--filename-override` for stdin input. Exit
   codes: 2 cannot read input, 51 MAC mismatch, 52 MAC not found, 91 invalid key path,
   111 no encryption key found, 128 could not retrieve key.
+- sops facts behind decision 16: the config lookup starts at the working directory and walks
+  up to 100 parents; `--config` or `SOPS_CONFIG` replaces the search. A creation rule's
+  `path_regex` is matched against the file's path relative to the config file's directory,
+  and a rule without `path_regex` matches every file.
 - The spike (ROADMAP.md, "Next up") confirms the sops behaviors that decision 8 depends on
   and sets the minimum version for decision 14.
