@@ -9,6 +9,12 @@ A keyring backend that stores secrets in sops-encrypted files, using any key bac
 2. Read the relevant part of [docs/DESIGN.md](docs/DESIGN.md) before changing how something
    works.
 
+## Agent skills
+
+- Issue tracker: read `docs/agents/issue-tracker.md` before publishing or fetching an issue.
+- Triage labels: read `docs/agents/triage-labels.md` before applying a triage label.
+- Domain docs: read `docs/agents/domain.md` before exploring the codebase.
+
 ## Rules
 
 - Update `docs/ROADMAP.md` (including "Last updated") in the same commit as the work it

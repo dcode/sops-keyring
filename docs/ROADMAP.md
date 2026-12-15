@@ -16,6 +16,8 @@ Last updated: 2026-12-15.
 
 - [x] Project: uv, hatch, ruff, ty, rumdl, taplo, pre-commit, pytest with branch coverage,
       CI on Linux and macOS, tag releases, Dependabot
+- [x] Agent skill config in `docs/agents/`: GitHub issues on `dcode/sops-keyring` as the
+      tracker (with `gh api` equivalents for cloud sessions), triage labels, domain docs
 
 ## Confirm against the real thing
 
@@ -32,7 +34,8 @@ Rough order. Each item is one pull request or one focused commit.
    stdin with `--filename-override` so `.sops.yaml` rules apply, `sops set`/`sops unset`,
    exit codes for "no key", "file missing" and "MAC mismatch") with an age key, and record
    the findings in DESIGN.md. Script under `scripts/`, commit prefix `spike:`.
-2. Decide the open questions below and record the answers in DESIGN.md.
+2. Decide the open questions below (design interview in progress), record the answers in
+   DESIGN.md, and publish the spec as a GitHub issue labeled `ready-for-agent`.
 3. `SopsKeyring` backend: `get_password`, `set_password`, `delete_password` against a
    `Sops` protocol (the seam), with an in-process fake for tests; register the
    `keyring.backends` entry point.
