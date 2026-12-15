@@ -8,11 +8,14 @@ Last updated: 2026-12-15.
 ## Where things stand
 
 - **Version:** 0.1.0, not yet tagged.
-- **State:** reading (#4), setting (#5) and deleting (#7) work end to end: `keyring get`,
-  `keyring set` and `keyring del`. The first `keyring set` creates the store with the keys
-  of the user's `.sops.yaml` creation rule or recipient variable (#6).
+- **State:** version 1 of the spec is built. Reading (#4), setting (#5) and deleting (#7)
+  work end to end: `keyring get`, `keyring set` and `keyring del`. The first `keyring set`
+  creates the store with the keys of the user's `.sops.yaml` creation rule or recipient
+  variable (#6). `get_credential` works with and without a username, and the backend passes
+  `keyring`'s own conformance suite over the fake and over the real sops (#8).
 - **Tests:** passing, 100% branch coverage. All hooks clean.
-- **Next action:** the first item under "Next up".
+- **Next action:** confirm the key sources other than age under "Confirm against the real
+  thing", then tag 0.1.0. "Next up" is empty; pick from "Later".
 
 ## Done
 
@@ -58,6 +61,14 @@ Last updated: 2026-12-15.
       caller's directory is never used. No creation rule is a `ConfigError` that names the
       store, the directory sops searched from, and both fixes. Concurrent first `keyring set`
       processes against the real sops all land
+- [x] [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username,
+      and `keyring`'s conformance suite: `get_credential(service, None)` returns the
+      service's only entry, or the first in file order, with its username decoded from the
+      store (decisions 10 and 17); `keyring get --mode creds <service>` prints it.
+      `keyring.testing.backend.BackendBasicTests` runs in `tests/test_conformance.py` over the
+      fake and over the real sops with a throwaway age key (skipped without sops or age). It
+      found that sops's YAML output loses a name that starts with a tab and holds a newline,
+      so names now also encode the ASCII control characters as `%XX` (decision 17)
 
 ## Confirm against the real thing
 
@@ -70,21 +81,107 @@ environment. Give the exact command to run, and tick each one when it is checked
       test jobs installed sops 3.13.3 and age and ran all 84 tests, none skipped, at 100%
       branch coverage.
 
+### Key sources other than age
+
+The tests use age only, and nothing in CI contacts a KMS or Vault. For each key source
+below, make a throwaway store whose `.sops.yaml` names that source, then run the round trip.
+Run everything from a checkout of this repository, in one shell, so `uv run keyring` finds
+the backend. Start each with a fresh directory for the store:
+
+```bash
+store="$(mktemp -d)"
+```
+
+Then, after the source's own setup, the round trip is the same for every source. It should
+print the password, then the key the store names (a fingerprint, ARN, resource ID, vault
+URL, or Vault address and key name), then exit status 1 for the deleted entry:
+
+```bash
+export PYTHON_KEYRING_BACKEND=sops_keyring.backend.SopsKeyring KEYRING_PROPERTY_PATH="$store/secrets.sops.yaml"
+echo 'pä ss wörd' | uv run keyring set example.com alice
+uv run keyring get example.com alice
+grep -E '^ +(- )?(fp|arn|resource_id|vault_url|vault_address|key_name):' "$store/secrets.sops.yaml"
+uv run keyring del example.com alice
+uv run keyring get example.com alice; echo "exit $?"
+```
+
+- [x] **PGP**, with a throwaway GnuPG home and a key without a passphrase. Checked on
+      2026-12-15 in a cloud container with gpg 2.4.4 and sops 3.13.3: the round trip
+      printed the password, the key's fingerprint from the store, and exit 1.
+
+  ```bash
+  export GNUPGHOME="$(mktemp -d)"
+  gpg --batch --passphrase '' \
+    --quick-generate-key 'sops-keyring test <test@example.com>' default default never
+  fp="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')"
+  printf 'creation_rules:\n  - pgp: %s\n' "$fp" > "$store/.sops.yaml"
+  ```
+
+  Afterwards: `gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"`.
+
+- [ ] **PGP with a passphrase**, on a desktop, to see that sops's pinentry prompt reaches
+      the person and that `KEYRING_PROPERTY_TIMEOUT` (60 seconds by default) cuts off a
+      prompt left unanswered. The setup above without `--passphrase ''` (gpg asks for one),
+      then the round trip; once more with `KEYRING_PROPERTY_TIMEOUT=5` after
+      `gpgconf --kill gpg-agent`, leaving the prompt unanswered: `keyring get` should fail
+      after 5 seconds naming `KEYRING_PROPERTY_TIMEOUT`.
+
+- [ ] **AWS KMS**, with a profile allowed to create, use and schedule the deletion of keys.
+
+  ```bash
+  export AWS_PROFILE=<profile>
+  arn="$(aws kms create-key --description sops-keyring-test --query KeyMetadata.Arn --output text)"
+  printf 'creation_rules:\n  - kms: %s\n' "$arn" > "$store/.sops.yaml"
+  ```
+
+  Afterwards: `aws kms schedule-key-deletion --key-id "$arn" --pending-window-in-days 7`.
+
+- [ ] **GCP KMS**, in a project with the Cloud KMS API enabled, after
+      `gcloud auth application-default login`.
+
+  ```bash
+  gcloud kms keyrings create sops-keyring-test --location global
+  gcloud kms keys create store --keyring sops-keyring-test --location global --purpose encryption
+  key="projects/$(gcloud config get-value project)/locations/global/keyRings/sops-keyring-test/cryptoKeys/store"
+  printf 'creation_rules:\n  - gcp_kms: %s\n' "$key" > "$store/.sops.yaml"
+  ```
+
+  Afterwards (key rings cannot be deleted):
+
+  ```bash
+  gcloud kms keys versions destroy 1 --key store --keyring sops-keyring-test --location global
+  ```
+
+- [ ] **Azure Key Vault**, after `az login`, with an existing vault where you may create
+      keys and use them to wrap and unwrap.
+
+  ```bash
+  kid="$(az keyvault key create --vault-name <vault> --name sops-keyring-test \
+    --kty RSA --size 2048 --query key.kid --output tsv)"
+  printf 'creation_rules:\n  - azure_keyvault: %s\n' "$kid" > "$store/.sops.yaml"
+  ```
+
+  Afterwards: `az keyvault key delete --vault-name <vault> --name sops-keyring-test`.
+
+- [ ] **HashiCorp Vault**, with a throwaway dev server (no account needed; the `vault`
+      program only).
+
+  ```bash
+  vault server -dev -dev-root-token-id=root > /dev/null &
+  export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root
+  sleep 2 && vault secrets enable transit && vault write -f transit/keys/sops-keyring-test
+  printf 'creation_rules:\n  - hc_vault_transit_uri: %s\n' \
+    "$VAULT_ADDR/v1/transit/keys/sops-keyring-test" > "$store/.sops.yaml"
+  ```
+
+  Afterwards: `kill %1` (the dev server keeps nothing).
+
 ## Next up
 
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
-Item 1 can start now: #4, #6 and #7, which it waited on, are done.
-
-1. [#8](https://github.com/dcode/sops-keyring/issues/8) Credentials without a username, and
-   `keyring`'s conformance suite. Blocked by: #4, #6, #7 (all done). It adds the function that decodes
-   stored names (decision 17), needed when `get_credential` lists a service's usernames.
-   In progress: names are now also encoded for control characters (decision 17), as the
-   conformance suite found that sops's YAML output loses a name that starts with a tab and
-   holds a newline. `get_credential` works with and without a username (decision 10), and
-   decodes the username it reads from the store; `keyring get --mode creds <service>` prints
-   it. Left: the conformance suite at both seams, and the key sources to confirm.
+Every ticket of the spec is done; nothing is queued.
 
 ## Later
 

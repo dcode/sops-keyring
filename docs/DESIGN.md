@@ -411,7 +411,14 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 - **Prior art.** `keyring` ships `keyring.testing.backend.BackendBasicTests`, a conformance
   suite for backends. It runs against the backend at both seams; it is the one place where
   tests use a class, because the suite is written that way. The project's own tests are
-  plain functions, mirroring the source modules.
+  plain functions, mirroring the source modules. As built in #8: `tests/test_conformance.py` holds
+  one subclass per seam, over the fake and over the real sops with a throwaway age key and a
+  `.sops.yaml` beside the store (skipped without sops or age). A module-level autouse
+  fixture points `KEYRING_PROPERTY_PATH` at a fresh directory: pytest sets it up before the
+  suite's own class fixture creates the backend, and tears it down (with the age key's
+  environment) only after the suite deletes what it stored. The suite's names are random,
+  so it found the control-character loss of decision 17 only in some runs; fixed tests at
+  both seams now pin it.
 - CI installs `sops` and `age` (pinned release binaries on Linux, Homebrew on macOS), so the
   adapter tests always run there and branch coverage stays at 100%. The README tells
   contributors to install both to reach full coverage locally.

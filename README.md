@@ -6,7 +6,8 @@ HashiCorp Vault) protects it; the backend runs the `sops` program and never hand
 
 **Status:** reading, storing and deleting work (`keyring get`, `keyring set`,
 `keyring del`, and the matching `keyring` functions, `get_credential` included), and the
-first `keyring set` creates the store. Linux and macOS only.
+first `keyring set` creates the store. The backend passes `keyring`'s own conformance suite
+(`keyring.testing.backend.BackendBasicTests`) against the real sops. Linux and macOS only.
 
 ## Requirements
 
