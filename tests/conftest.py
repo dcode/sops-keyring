@@ -19,6 +19,24 @@ requires_sops = pytest.mark.skipif(
 
 type MakeStore = Callable[[Path, dict[str, object]], Path]
 
+ANSWER_VERSION = 'if [ "$1" = --version ]; then echo "sops 3.13.3"; exit 0; fi'
+"""Shell that answers the adapter's version check the way sops 3.13.3 does."""
+
+
+def write_program(path: Path, script: str, *, answer_version: bool = True) -> Path:
+    """Write an executable shell script that stands in for sops.
+
+    Args:
+        path: Where to write it.
+        script: The shell commands to run.
+        answer_version: Whether to answer `--version` as sops 3.13.3 before running `script`,
+            so that the adapter's version check passes.
+    """
+    preamble = f"{ANSWER_VERSION}\n" if answer_version else ""
+    path.write_text(f"#!/bin/sh\n{preamble}{script}\n")
+    path.chmod(0o755)
+    return path
+
 
 def make_age_key(path: Path) -> str:
     """Write a new age identity to `path` and return its public key."""

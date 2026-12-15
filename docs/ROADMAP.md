@@ -55,7 +55,8 @@ criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DE
 Item 1 can start now: #3 and #4, which it waited on, are done.
 
 1. [#5](https://github.com/dcode/sops-keyring/issues/5) Set a password in an existing store.
-   Blocked by: #3, #4.
+   Blocked by: #3, #4. In progress: the sops version check (decision 14) is done; every
+   sops call now refuses a sops older than 3.11.0, once per process.
 2. [#6](https://github.com/dcode/sops-keyring/issues/6) Create the store on the first write.
    Blocked by: #3, #5.
 3. [#7](https://github.com/dcode/sops-keyring/issues/7) Delete a password. Blocked by: #5.

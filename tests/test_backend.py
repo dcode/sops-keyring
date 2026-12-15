@@ -13,6 +13,7 @@ from sops_keyring.errors import (
     SopsError,
     SopsKeyringError,
 )
+from tests.conftest import write_program
 from tests.fakes import FakeSops
 
 
@@ -255,12 +256,6 @@ def test_priority_starts_no_process(program: Path, monkeypatch: pytest.MonkeyPat
     assert SopsKeyring.priority == 0
 
 
-def write_program(path: Path, script: str) -> Path:
-    path.write_text(f"#!/bin/sh\n{script}\n")
-    path.chmod(0o755)
-    return path
-
-
 def test_sops_property_names_the_program_run_in_the_stores_directory(
     store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -292,4 +287,15 @@ def test_timeout_property_must_be_a_positive_number(
     monkeypatch.setenv("KEYRING_PROPERTY_TIMEOUT", timeout)
 
     with pytest.raises(ConfigError, match="KEYRING_PROPERTY_TIMEOUT must be a positive number"):
+        SopsKeyring().get_password("example.com", "alice")
+
+
+def test_a_sops_older_than_3_11_is_a_configuration_error(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = write_program(tmp_path / "old-sops", 'echo "sops 3.10.2"', answer_version=False)
+    monkeypatch.setenv("KEYRING_PROPERTY_SOPS", str(program))
+    store.touch()
+
+    with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer"):
         SopsKeyring().get_password("example.com", "alice")

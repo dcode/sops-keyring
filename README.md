@@ -11,8 +11,9 @@ Linux and macOS only.
 ## Requirements
 
 - Python 3.14 or newer.
-- The [`sops`](https://github.com/getsops/sops) program, on `PATH` or named by
-  `KEYRING_PROPERTY_SOPS`, and whatever key source your store uses (for example
+- The [`sops`](https://github.com/getsops/sops) program, version 3.11.0 or newer, on
+  `PATH` or named by `KEYRING_PROPERTY_SOPS`, and whatever key source your store uses (for
+  example
   [age](https://github.com/FiloSottile/age)).
 
 ## The store
@@ -106,7 +107,8 @@ error, so code written for any backend handles it:
 
 - No key can decrypt the store: `LockedError`, a `keyring.errors.KeyringLocked`.
 - The store fails sops's integrity check (tampered or corrupted): `IntegrityError`.
-- A bad setting, or a store whose layout is wrong: `ConfigError` or `StoreFormatError`.
+- A bad setting, a `sops` older than 3.11.0, or a store whose layout is wrong:
+  `ConfigError` or `StoreFormatError`.
 
 All of them are a `keyring.errors.KeyringError`. No message contains a password.
 

@@ -168,8 +168,11 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   hand, and a store that is not valid YAML or JSON (exit 1) quotes the offending text,
   whichever command read it. The adapter therefore writes its own message, naming the store
   and the exit code, for exits 1 and 25, and passes sops's message through for the others.
-  On first use in a process it runs `sops --version --disable-version-check` and checks the
-  first line against the minimum. `decrypt` asks sops for JSON (`--output-type json`)
+  On first use in a process (by any operation, read or write) it runs
+  `sops --version --disable-version-check` and checks the first line against the minimum;
+  a pass is remembered per program for the life of the process, and output it cannot parse
+  (or a failed run, as from a sops too old to know the flag) is a configuration error that
+  names the minimum, like a version that is too old. `decrypt` asks sops for JSON (`--output-type json`)
   whatever the store's format, so the standard library parses it and the package needs no
   YAML library; sops keeps the file's order. Before running sops, `decrypt` checks that the
   store exists, because the store's directory must exist to be sops's working directory

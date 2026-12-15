@@ -14,20 +14,13 @@ from sops_keyring.errors import (
     StoreMissingError,
 )
 from sops_keyring.sops import SubprocessSops
-from tests.conftest import MakeStore, make_age_key, requires_sops
+from tests.conftest import MakeStore, make_age_key, requires_sops, write_program
 
 PASSWORD = "pä ss;\t$(word) \"'"  # noqa: S105 - a test value, not a credential
 DOCUMENT: dict[str, object] = {
     "example.com": {"alice": PASSWORD, "": "empty username", "bob": ""},
     "example.org": {"carol": "three"},
 }
-
-
-def write_program(path: Path, script: str) -> Path:
-    """Write an executable shell script that stands in for sops."""
-    path.write_text(f"#!/bin/sh\n{script}\n")
-    path.chmod(0o755)
-    return path
 
 
 @requires_sops
@@ -235,3 +228,63 @@ def test_decrypt_reports_a_program_that_cannot_run(tmp_path: Path, make_program:
         SubprocessSops(program=str(program)).decrypt(store)
 
     assert str(program) in str(raised.value)
+
+
+def version_program(path: Path, answer: str) -> Path:
+    """Stand in for a sops that answers `--version` with `answer` and decrypts to `{}`."""
+    return write_program(
+        path,
+        f'echo "$*" >> "{path}.calls"\nif [ "$1" = --version ]; then {answer}; fi\necho "{{}}"',
+        answer_version=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ['echo "sops 3.10.2 (latest)"; exit 0', 'echo "sops 2.0.0"; exit 0'],
+)
+def test_first_use_rejects_a_sops_older_than_3_11(tmp_path: Path, answer: str) -> None:
+    program = version_program(tmp_path / "old-sops", answer)
+    store = tmp_path / "secrets.yaml"
+    store.touch()
+
+    with pytest.raises(ConfigError, match=r"needs sops 3\.11\.0 or newer") as raised:
+        SubprocessSops(program=str(program)).decrypt(store)
+
+    assert isinstance(raised.value, KeyringError)
+    assert str(program) in str(raised.value)
+    assert "sops 3.10.2" in str(raised.value) or "sops 2.0.0" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "echo 'flag provided but not defined: -disable-version-check' >&2; exit 1",
+        'echo "something else"; exit 0',
+        "exit 0",
+    ],
+)
+def test_first_use_rejects_a_sops_whose_version_cannot_be_told(tmp_path: Path, answer: str) -> None:
+    program = version_program(tmp_path / "odd-sops", answer)
+    store = tmp_path / "secrets.yaml"
+    store.touch()
+
+    with pytest.raises(ConfigError, match=r"cannot tell .* needs sops 3\.11\.0 or newer"):
+        SubprocessSops(program=str(program)).decrypt(store)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ['echo "sops 3.11.0"; exit 0', 'echo "sops 3.13.3 (latest)"; exit 0', 'echo "sops 4.0.1"'],
+)
+def test_the_version_is_checked_once_per_process(tmp_path: Path, answer: str) -> None:
+    program = version_program(tmp_path / "new-sops", answer)
+    store = tmp_path / "secrets.yaml"
+    store.touch()
+
+    SubprocessSops(program=str(program)).decrypt(store)
+    SubprocessSops(program=str(program)).decrypt(store)
+
+    calls = Path(f"{program}.calls").read_text().splitlines()
+    assert calls.count("--version --disable-version-check") == 1
+    assert len(calls) == 3
