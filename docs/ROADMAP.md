@@ -48,11 +48,11 @@ Last updated: 2026-12-15.
 Behavior that has automated tests but has never run against the real service, data or
 environment. Give the exact command to run, and tick each one when it is checked.
 
-- [ ] The CI test job's sops and age install steps, and the adapter tests on macOS with
-      Homebrew's sops and age. CI runs only on `main` and on pull requests, so neither has
-      run yet; `actionlint` passes and the Linux download-and-checksum commands were run by
-      hand. Check: open a pull request and read the "Test (ubuntu-latest)" and
-      "Test (macos-latest)" jobs.
+- [x] The CI test job's sops and age install steps, and the adapter tests on macOS with
+      Homebrew's sops and age. Checked on 2026-12-15 on
+      [dcode/sops-keyring#9](https://github.com/dcode/sops-keyring/pull/9) at `5d40d65`: both
+      test jobs installed sops 3.13.3 and age and ran all 84 tests, none skipped, at 100%
+      branch coverage.
 
 ## Next up
 
