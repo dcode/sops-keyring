@@ -392,6 +392,15 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
     service's first username; that raises `StoreFormatError` naming the stored username and
     the service, as a first password that is not a string does (decision 10), rather than
     return a username that cannot be looked up. The person renames it in the store.
+18. **Releases publish to PyPI with trusted publishing** (decided on 2026-12-16). A `v*` tag
+    that matches `__version__` runs CI, then uploads the sdist and wheel that CI built to
+    PyPI with `pypa/gh-action-pypi-publish`, then creates the GitHub release with the same
+    files. Trusted publishing (an OIDC token from the release workflow and its `pypi`
+    environment) means no PyPI token is stored in the repository or its secrets, and the
+    upload carries PEP 740 attestations. The GitHub release waits for PyPI because a PyPI
+    upload cannot be replaced: a release exists on GitHub only for a version that is on
+    PyPI. The trusted publisher and the `pypi` environment are set up once by the owner
+    (README, "Releasing").
 
 ### Tooling and code style
 
@@ -408,8 +417,9 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
   `hatch fmt`, `hatch run types`, `hatch run hooks`, `hatch run check`, `hatch build`.
 - American English everywhere. Conventional-commit messages.
 - GitHub Actions: pre-commit job, test job on Linux and macOS, build job that installs the
-  wheel into a clean environment. A `v*` tag publishes a GitHub release (not to PyPI) after
-  checking that the tag matches `__version__`. Dependabot runs weekly for Actions and Python.
+  wheel into a clean environment. A `v*` tag publishes to PyPI and then a GitHub release
+  after checking that the tag matches `__version__` (decision 18). Dependabot runs weekly
+  for Actions and Python.
 
 ## Testing Decisions
 
@@ -455,8 +465,6 @@ dotfiles repository, and `KEYRING_PROPERTY_PATH` points it elsewhere.
 
 What this project deliberately does not do, each with the reason.
 
-- **Publishing to PyPI.** Releases are GitHub releases only. If the package is ever
-  published, add a trusted-publishing job to the release workflow.
 - **Windows.** No `fcntl`, and CI does not test it. Revisit with a cross-platform lock.
 - **Sharing a sops file with other data** (passwords under a key inside an existing secrets
   file). The store belongs to the backend; a "root key path" setting can come later.

@@ -3,7 +3,7 @@
 Read this first when coming back to the project. The design and the reasons behind it are in
 [DESIGN.md](DESIGN.md). Update this file in the same commit as the work it describes.
 
-Last updated: 2026-12-15.
+Last updated: 2026-12-16.
 
 ## Where things stand
 
@@ -14,8 +14,8 @@ Last updated: 2026-12-15.
   variable (#6). `get_credential` works with and without a username, and the backend passes
   `keyring`'s own conformance suite over the fake and over the real sops (#8).
 - **Tests:** passing, 100% branch coverage. All hooks clean.
-- **Next action:** confirm the key sources other than age under "Confirm against the real
-  thing", then tag 0.1.0. "Next up" is empty; pick from "Later".
+- **Next action:** set up PyPI trusted publishing (the first item under "Next up"), then
+  tag 0.1.0. Confirming the key sources other than age and PGP can happen before or after.
 
 ## Done
 
@@ -81,6 +81,10 @@ Last updated: 2026-12-15.
       annotated, read-only parameters take `Mapping`, and each `Raises:` section names
       every error. The name codec is its own module, `sops_keyring.names`, and set and
       delete share one helper that wraps their failures
+- [x] Release workflow publishes to PyPI with trusted publishing before creating the GitHub
+      release (decision 18); package metadata (keywords, classifiers, project links) for the
+      PyPI page; README "Installing" and "Releasing" updated. `actionlint` and
+      `twine check --strict` pass; the workflow has not run yet (see below)
 
 ## Confirm against the real thing
 
@@ -188,12 +192,25 @@ uv run keyring get example.com alice; echo "exit $?"
 
   Afterwards: `kill %1` (the dev server keeps nothing).
 
+- [ ] The release workflow's PyPI job, on the first tagged release. Check: after the one-time
+      setup under "Next up", run `hatch version` to confirm 0.1.0, then
+      `git tag v0.1.0 && git push origin v0.1.0`, and read the "Publish to PyPI" and
+      "Publish GitHub release" jobs; <https://pypi.org/project/sops-keyring/> should show
+      0.1.0 with its attestations.
+
 ## Next up
 
 Each item is one GitHub issue, a sub-issue of the spec
 [dcode/sops-keyring#2](https://github.com/dcode/sops-keyring/issues/2), with its acceptance
 criteria and native "blocked by" links. Decision numbers refer to [DESIGN.md](DESIGN.md).
 Every ticket of the spec is done; nothing is queued.
+
+1. **One-time PyPI setup (owner).** On PyPI, add a pending trusted publisher: project
+   `sops-keyring`, owner `dcode`, repository `sops-keyring`, workflow `release.yml`,
+   environment `pypi`. In the GitHub repository settings, create the `pypi` environment
+   (optionally with required reviewers and limited to `v*` tags). Details in README,
+   "Releasing".
+2. Tag 0.1.0 and confirm the PyPI job (see "Confirm against the real thing").
 
 ## Later
 
