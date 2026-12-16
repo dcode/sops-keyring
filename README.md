@@ -17,6 +17,23 @@ first `keyring set` creates the store. The backend passes `keyring`'s own confor
   example
   [age](https://github.com/FiloSottile/age)).
 
+## Installing
+
+Install the package into the same environment as `keyring` and the programs that use it:
+
+```bash
+pip install sops-keyring
+```
+
+To use it from the `keyring` command line installed as a uv tool:
+
+```bash
+uv tool install keyring --with sops-keyring
+```
+
+Releases are published to [PyPI](https://pypi.org/project/sops-keyring/) and as
+[GitHub releases](https://github.com/dcode/sops-keyring/releases).
+
 ## The store
 
 The store maps each service to its usernames, and each username to its password:
@@ -232,9 +249,22 @@ Dependabot opens weekly pull requests for GitHub Actions and Python dependency u
    git tag v0.2.0 && git push origin v0.2.0
    ```
 
-The release workflow checks that the tag matches `__version__`, runs the full CI suite, and
-publishes a GitHub release with the sdist and wheel attached and generated release notes. It
-does not publish to PyPI.
+The release workflow checks that the tag matches `__version__`, runs the full CI suite,
+publishes the sdist and wheel that CI built to PyPI, and then publishes a GitHub release with
+the same files attached and generated release notes. The GitHub release is created only after
+the PyPI upload succeeds. PyPI never accepts the same version twice, so a failed release
+needs a new version number.
+
+PyPI publishing uses [trusted publishing](https://docs.pypi.org/trusted-publishers/): PyPI
+accepts a short-lived token from this repository's release workflow, and no API token is
+stored anywhere. Set it up once, before the first release:
+
+1. On PyPI, add a trusted publisher (before the project exists, as a "pending publisher" under
+   your account's publishing settings) with: PyPI project name `sops-keyring`, owner `dcode`,
+   repository `sops-keyring`, workflow `release.yml`, environment `pypi`.
+2. In the GitHub repository settings, create an environment named `pypi`. Optionally add
+   required reviewers to it, so every PyPI upload waits for an approval, and limit it to `v*`
+   tags.
 
 ### With hatch
 

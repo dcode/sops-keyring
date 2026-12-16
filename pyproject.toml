@@ -6,9 +6,27 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
+keywords = ["keyring", "sops", "secrets", "age", "credentials"]
+# No license classifier: `license` is an SPDX expression (PEP 639), which replaces it.
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
 dependencies = [
     "keyring>=25.7.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/dcode/sops-keyring"
+Issues = "https://github.com/dcode/sops-keyring/issues"
+Changelog = "https://github.com/dcode/sops-keyring/releases"
 
 # keyring imports this module to find the backend; importing it starts no process.
 [project.entry-points."keyring.backends"]
